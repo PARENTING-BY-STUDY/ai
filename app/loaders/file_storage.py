@@ -43,3 +43,5 @@ class FileStorage:
         # 실제 경로가 공유 폴더를 벗어나거나 일반 파일이 아니면 차단한다.
         if not path.is_relative_to(root) or not S_ISREG(path.stat().st_mode):
             raise FileNotFoundError
+
+        return path
