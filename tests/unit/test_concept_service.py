@@ -156,3 +156,14 @@ def test_prompt_escapes_closing_tag_in_source_text():
     service = ConceptExtractionService(llm, InMemoryChunkRepository(chunks), InMemoryConceptGraphRepository())
     _run(service.extract("50", "attempt-1"))
     assert llm.prompts[0].count("</자료>") == 1
+
+
+def test_evidence_must_come_from_the_batch_that_the_llm_read():
+    # 묶음 1(청크 101)만 읽은 LLM이 읽지 않은 청크 102를 출처로 적으면 그 출처는 저장하지 않는다. (리뷰 지적)
+    first = json.dumps({"concepts": [{"name": "광합성", "chunk_ids": ["101", "102"]}]}, ensure_ascii=False)
+    second = json.dumps({"concepts": [{"name": "엽록체", "chunk_ids": ["102"]}]}, ensure_ascii=False)
+    graphs = InMemoryConceptGraphRepository()
+    _run(_service(FakeLlm(first, second), graphs, max_batch_chars=10).extract("50", "attempt-1"))
+    photosynthesis, chloroplast = graphs.get("50").concepts
+    assert photosynthesis.chunk_ids == ("101",)
+    assert chloroplast.chunk_ids == ("102",)

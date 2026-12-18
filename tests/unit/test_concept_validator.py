@@ -5,6 +5,7 @@ import pytest
 from app.ontology.concept_graph import RelationType, RuleKind, concept_key
 from app.schemas.concept import ConceptExtractionRequest, LlmExtractionOutput
 from app.validators.concept_validator import (
+    ExtractionBatch,
     LlmOutputFormatError,
     build_concept_graph,
     parse_llm_output,
@@ -74,12 +75,20 @@ def test_parse_error_message_does_not_include_source_text():
 
 
 def _build(*payloads: dict, allowed=("101", "102", "103")):
-    outputs = [LlmExtractionOutput.model_validate(p) for p in payloads]
-    return build_concept_graph("50", "attempt-1", outputs, set(allowed))
+    # 묶음 하나가 allowed 청크를 모두 읽은 것으로 본다. 묶음이 여러 개인 경우는 _build_batches를 쓴다.
+    return _build_batches(*[(p, allowed) for p in payloads])
+
+
+def _build_batches(*batches: tuple[dict, tuple[str, ...]]):
+    """(LLM 출력, 그 호출에 보낸 청크 ID들) 묶음 목록으로 그래프를 만든다."""
+    return build_concept_graph("50", "attempt-1", [
+        ExtractionBatch(LlmExtractionOutput.model_validate(payload), frozenset(ids)) for payload, ids in batches
+    ])
 
 
 def test_build_graph_from_valid_output():
-    result = build_concept_graph("50", "attempt-1", [parse_llm_output(VALID_JSON)], {"101", "102"})
+    batch = ExtractionBatch(parse_llm_output(VALID_JSON), frozenset({"101", "102"}))
+    result = build_concept_graph("50", "attempt-1", [batch])
     graph = result.graph
     assert (graph.concept_count, graph.relation_count, len(graph.rules)) == (2, 1, 1)
     assert graph.relations[0].source == "엽록체" and graph.relations[0].target == "광합성"
@@ -143,3 +152,41 @@ def test_merge_same_concept_across_batches():
     assert concept.key == concept_key("광합성")
     assert concept.definition == "정의"  # 앞 묶음의 정의가 비어 있으면 뒤 묶음 정의를 쓴다.
     assert concept.chunk_ids == ("101", "103")
+
+
+def test_evidence_from_other_batch_is_not_accepted():
+    # 묶음 1은 청크 101만 읽었다. 그런데 묶음 2의 청크 102를 출처로 적었다 → 그 ID는 버린다. (리뷰 지적)
+    result = _build_batches(
+        ({"concepts": [{"name": "얼음", "chunk_ids": ["101", "102"]}]}, ("101",)),
+        ({"concepts": [{"name": "달", "chunk_ids": ["102"]}]}, ("102",)),
+    )
+    ice, moon = result.graph.concepts
+    assert ice.chunk_ids == ("101",)
+    assert moon.chunk_ids == ("102",)
+
+
+def test_drop_item_whose_only_evidence_is_from_other_batch():
+    result = _build_batches(
+        ({"concepts": [{"name": "얼음", "chunk_ids": ["102"]}]}, ("101",)),  # 읽지 않은 청크만 근거로 댐
+        ({"concepts": [{"name": "달", "chunk_ids": ["102"]}]}, ("102",)),
+    )
+    assert [c.name for c in result.graph.concepts] == ["달"]
+    assert result.dropped == 1
+
+
+def test_relation_and_rule_evidence_is_limited_to_own_batch():
+    # 관계·조건이 다른 묶음의 개념을 가리키는 것은 허용하지만, 근거는 자기 묶음 청크만 인정한다.
+    result = _build_batches(
+        ({"concepts": [{"name": "A", "chunk_ids": ["101"]}, {"name": "B", "chunk_ids": ["101"]}]}, ("101",)),
+        ({
+            "relations": [
+                {"type": "HIERARCHY", "source": "A", "target": "B", "chunk_ids": ["102", "101"]},
+                {"type": "CONFUSION", "source": "A", "target": "B", "chunk_ids": ["101"]},  # 102 묶음이 101을 안 읽음
+            ],
+            "rules": [{"concept": "A", "kind": "EXCEPTION", "text": "예외", "chunk_ids": ["101"]}],
+        }, ("102",)),
+    )
+    assert result.graph.relation_count == 1
+    assert result.graph.relations[0].chunk_ids == ("102",)
+    assert result.graph.rules == ()
+    assert result.dropped == 2

@@ -4,7 +4,9 @@
 1. parse_llm_output(): 문자열 → LlmExtractionOutput. JSON이 아니거나 형식이 틀리면 LlmOutputFormatError.
    서비스는 이 오류를 받으면 LLM에 다시 요청한다.
 2. build_concept_graph(): 여러 번의 LLM 출력(청크 묶음별)을 하나로 합치고, 저장하면 안 되는 항목을 버린다.
-   - 입력에 없는 청크 ID를 근거로 댄 경우 그 ID는 버리고, 근거가 하나도 안 남은 항목은 통째로 버린다.
+   - 근거 청크 ID는 그 출력을 만든 묶음에 실제로 보낸 청크 ID만 인정한다.
+     (자료 전체 ID로 검사하면 LLM이 보지 않은 다른 묶음의 원문도 출처로 등록될 수 있다.)
+     인정되지 않는 ID는 버리고, 근거가 하나도 안 남은 항목은 통째로 버린다.
    - 존재하지 않는 개념을 가리키는 관계·조건, 자기 자신과의 관계, 중복은 버린다.
    - 선행·상하위 관계가 양방향(A→B, B→A)으로 모두 나오면 모순이므로 나중 것을 버린다.
    항목을 버리는 것은 오류가 아니다. 개념이 하나도 남지 않을 때만 서비스가 422로 응답한다.
@@ -63,13 +65,24 @@ def parse_llm_output(raw: str) -> LlmExtractionOutput:
 
 
 @dataclass(frozen=True)
+class ExtractionBatch:
+    """LLM 호출 1번의 결과와, 그 호출에 실제로 보낸 청크 ID 묶음.
+
+    LLM은 프롬프트로 받은 청크만 읽었으므로 근거도 이 chunk_ids 안에서만 인정한다. (AI-API-002)
+    """
+
+    output: LlmExtractionOutput
+    chunk_ids: frozenset[str]
+
+
+@dataclass(frozen=True)
 class GraphBuildResult:
     graph: ConceptGraph
     # 검증에서 버린 항목 수. 프롬프트 품질을 확인하는 로그용이다.
     dropped: int
 
 
-def _valid_ids(ids: Iterable[str], allowed: set[str]) -> tuple[str, ...]:
+def _valid_ids(ids: Iterable[str], allowed: frozenset[str]) -> tuple[str, ...]:
     """허용된 청크 ID만 남기고, 처음 나온 순서를 유지한 채 중복을 없앤다."""
     return tuple(dict.fromkeys(i.strip() for i in ids if i.strip() in allowed))
 
@@ -77,10 +90,9 @@ def _valid_ids(ids: Iterable[str], allowed: set[str]) -> tuple[str, ...]:
 def build_concept_graph(
     document_id: str,
     source_attempt_id: str,
-    outputs: Iterable[LlmExtractionOutput],
-    allowed_chunk_ids: set[str],
+    batches: Iterable[ExtractionBatch],
 ) -> GraphBuildResult:
-    outputs = list(outputs)
+    batches = list(batches)
     dropped = 0
 
     # ---------- 1) 개념: 같은 키는 하나로 합친다 ----------
@@ -88,10 +100,10 @@ def build_concept_graph(
     names: dict[str, str] = {}
     definitions: dict[str, str] = {}
     evidence: dict[str, list[str]] = {}
-    for output in outputs:
-        for concept in output.concepts:
+    for batch in batches:
+        for concept in batch.output.concepts:
             key = concept_key(concept.name)
-            ids = _valid_ids(concept.chunk_ids, allowed_chunk_ids)
+            ids = _valid_ids(concept.chunk_ids, batch.chunk_ids)
             if not key or not ids:
                 dropped += 1
                 continue
@@ -112,10 +124,11 @@ def build_concept_graph(
 
     # ---------- 2) 관계 ----------
     relations: dict[tuple, ConceptRelation] = {}
-    for output in outputs:
-        for relation in output.relations:
+    # 관계·조건은 다른 묶음에서 나온 개념을 가리켜도 되지만, 근거는 자기 묶음의 청크만 인정한다.
+    for batch in batches:
+        for relation in batch.output.relations:
             source, target = concept_key(relation.source), concept_key(relation.target)
-            ids = _valid_ids(relation.chunk_ids, allowed_chunk_ids)
+            ids = _valid_ids(relation.chunk_ids, batch.chunk_ids)
             if source not in names or target not in names or source == target or not ids:
                 dropped += 1
                 continue
@@ -138,10 +151,10 @@ def build_concept_graph(
 
     # ---------- 3) 적용 조건·예외 ----------
     rules: dict[tuple, ConceptRule] = {}
-    for output in outputs:
-        for rule in output.rules:
+    for batch in batches:
+        for rule in batch.output.rules:
             concept = concept_key(rule.concept)
-            ids = _valid_ids(rule.chunk_ids, allowed_chunk_ids)
+            ids = _valid_ids(rule.chunk_ids, batch.chunk_ids)
             if concept not in names or not ids:
                 dropped += 1
                 continue

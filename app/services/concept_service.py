@@ -19,6 +19,7 @@ from app.repositories.chunk_repository import ChunkRepository, SourceChunk
 from app.repositories.concept_graph_repository import ConceptGraphRepository
 from app.schemas.concept import ConceptExtractionResponse, LlmExtractionOutput
 from app.validators.concept_validator import (
+    ExtractionBatch,
     LlmOutputFormatError,
     build_concept_graph,
     parse_llm_output,
@@ -111,12 +112,15 @@ class ConceptExtractionService:
             raise ConceptExtractionError.unprocessable()
 
         # ---------- 2) 묶음별 LLM 호출 ----------
-        outputs = [await self._extract_batch(batch) for batch in batch_chunks(chunks, self.max_batch_chars)]
+        # 각 결과에 "그 호출에 실제로 보낸 청크 ID"를 함께 묶어 둔다.
+        # 자료 전체 ID로 검증하면 LLM이 읽지 않은 다른 묶음의 원문도 출처로 등록될 수 있다.
+        batches = []
+        for batch in batch_chunks(chunks, self.max_batch_chars):
+            output = await self._extract_batch(batch)
+            batches.append(ExtractionBatch(output, frozenset(chunk.chunk_id for chunk in batch)))
 
         # ---------- 3) 검증·병합 ----------
-        result = build_concept_graph(
-            document_id, source_attempt_id, outputs, {chunk.chunk_id for chunk in chunks}
-        )
+        result = build_concept_graph(document_id, source_attempt_id, batches)
         if result.graph.concept_count == 0:
             # 원문은 있지만 근거 있는 개념을 하나도 못 뽑았다 → 명세의 422
             raise ConceptExtractionError.unprocessable()
