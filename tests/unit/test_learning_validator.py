@@ -10,13 +10,16 @@ from app.schemas.learning import (
     LlmOption,
     LlmQuestion,
     NoteBlockType,
+    OxVerdict,
     QuestionKind,
 )
 from app.validators.learning_validator import (
     LlmOutputFormatError,
     RejectReason,
     ValidationContext,
+    apply_ox_verdicts,
     parse_content_output,
+    parse_ox_verification_output,
     validate_note,
     validate_questions,
 )
@@ -70,10 +73,12 @@ def test_note_keeps_only_valid_blocks():
         LlmNoteBlock(block_ref="block-2", type="MEMO", content="9종 밖", locator_ids=["loc-1"]),
         LlmNoteBlock(block_ref="block-3", type="SUMMARY", content="근거 없음", locator_ids=["없는-위치"]),
         LlmNoteBlock(block_ref="block-4", type="SUMMARY", content="  ", locator_ids=["loc-1"]),
-        LlmNoteBlock(block_ref="block-5", type="CONFUSION", content="엽록체 ≠ 핵", locator_ids=["loc-1"]),
+        LlmNoteBlock(block_ref="block-5", type="COMMON_CONFUSION", content="엽록체 ≠ 핵", locator_ids=["loc-1"]),
+        # 예전 이름(ERD에 없는 값)은 9종 밖으로 보고 버린다.
+        LlmNoteBlock(block_ref="block-6", type="CONFUSION", content="옛 이름", locator_ids=["loc-1"]),
     ], context)
     assert [b.block_ref for b in blocks] == ["block-1", "block-5"]
-    assert blocks[1].type is NoteBlockType.CONFUSION
+    assert blocks[1].type is NoteBlockType.COMMON_CONFUSION
     # documentId·locator는 LLM이 아니라 저장소 값으로 채운다.
     assert blocks[0].sources[0].model_dump() == {"documentId": "50", "locatorId": "loc-1", "locator": "p.3"}
 
@@ -149,3 +154,75 @@ def test_subjective_valid(context):
     data = check.valid[0].model_dump()
     assert data["type"] == "DEFINITION"
     assert data["gradingData"]["keywords"] == ["광합성"]  # 빈 값·중복 정리
+
+
+# ---------- 리뷰 반영 ----------
+
+
+def test_note_block_types_match_erd_check_constraint():
+    # ERD tbl_note_block.type CHECK 값과 같아야 Spring 저장 시 제약 조건에 걸리지 않는다.
+    assert {t.value for t in NoteBlockType} == {
+        "QA", "CONCEPT_MAP", "COMPARISON_TABLE", "TIMELINE", "FORMULA_EXAMPLE",
+        "EXCERPT_EXPLANATION", "CODE_OUTPUT", "COMMON_CONFUSION", "SUMMARY",
+    }
+
+
+def test_parse_keeps_other_items_when_one_item_is_broken(context):
+    raw = json.dumps({
+        "note_blocks": [{"block_ref": "block-1", "type": "QA", "content": "a", "locator_ids": None}],
+        "timer_ox": [
+            {"prompt": "정상", "concept_refs": ["concept-1"], "answer": True,
+             "note_block_ref": "block-1", "locator_ids": ["loc-1"]},
+            {"prompt": "근거 null", "concept_refs": ["concept-1"], "answer": True,
+             "note_block_ref": "block-1", "locator_ids": None},
+            {"prompt": "정답 형식 틀림", "answer": "아마도"},
+            "문자열 문항",
+        ],
+        "multiple_choice": None,
+    })
+    output = parse_content_output(raw)  # 형식 오류로 통째로 버리지 않는다.
+    assert output.note_blocks[0].locator_ids == []
+    assert output.multiple_choice == []
+    check = validate_questions(QuestionKind.TIMER_OX, output.timer_ox, context)
+    assert [q.prompt for q in check.valid] == ["정상"]
+    assert [reason for reason, _ in check.rejected] == [
+        RejectReason.MISSING_EVIDENCE, RejectReason.INVALID, RejectReason.INVALID,
+    ]
+    assert check.regenerate_count == 3
+
+
+def test_ox_contradicting_source_is_rejected(context):
+    # 리뷰 재현: 원문에 광합성은 핵에서 일어나지 않는다고 되어 있는데 정답을 O로 단 문항
+    check = validate_questions(QuestionKind.TIMER_OX, [
+        question(prompt="광합성은 핵에서 일어난다.", answer=True),
+        question(prompt="광합성은 식물 세포의 핵에서 일어난다.", answer=False),
+        question(prompt="광합성은 엽록체에서 일어난다.", answer=True),
+        question(prompt="원문으로 확정할 수 없는 문장", answer=True),
+        question(prompt="판정이 빠진 문장", answer=False),
+    ], context)
+    verdicts = {0: OxVerdict.REFUTED, 1: OxVerdict.REFUTED, 2: OxVerdict.SUPPORTED, 3: OxVerdict.UNCERTAIN}
+    apply_ox_verdicts(check, verdicts)
+    assert [(q.prompt, q.answer) for q in check.valid] == [
+        ("광합성은 식물 세포의 핵에서 일어난다.", False),
+        ("광합성은 엽록체에서 일어난다.", True),
+    ]
+    assert [reason for reason, _ in check.rejected] == [RejectReason.ANSWER_MISMATCH] * 3
+    assert check.regenerate_count == 3
+
+
+def test_parse_ox_verification_output():
+    raw = json.dumps({"results": [
+        {"index": 0, "verdict": "SUPPORTED"},
+        {"index": 0, "verdict": "REFUTED"},  # 같은 번호는 처음 것만
+        {"index": 1, "verdict": "MAYBE"},  # 모르는 값 → 판정 없음
+        {"verdict": "REFUTED"},  # 번호 없음 → 무시
+        "문자열",
+        {"index": "2", "verdict": "REFUTED"},
+    ]})
+    assert parse_ox_verification_output(raw) == {0: OxVerdict.SUPPORTED, 2: OxVerdict.REFUTED}
+
+
+@pytest.mark.parametrize("raw", ["JSON 아님", "[]", '{"results": "문자열"}'])
+def test_parse_ox_verification_rejects_wrong_format(raw):
+    with pytest.raises(LlmOutputFormatError):
+        parse_ox_verification_output(raw)

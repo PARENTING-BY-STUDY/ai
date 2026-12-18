@@ -54,7 +54,9 @@ def api(monkeypatch):
 
     def use(output=LLM_OUTPUT):
         contexts = InMemoryLearningContextRepository([EvidenceChunk("50", "loc-1", "p.3", "광합성은 엽록체에서 일어난다.")])
-        service = LearningContentService(FakeLlm(output), contexts)
+        # O/X 정답 검증 LLM: LLM_OUTPUT의 O/X 문항(정답 X)을 원문이 반박한다고 판정한다.
+        verifier = FakeLlm(json.dumps({"results": [{"index": 0, "verdict": "REFUTED"}]}))
+        service = LearningContentService(FakeLlm(output), contexts, ox_verifier=verifier)
         app.dependency_overrides[get_learning_service] = lambda: service
 
     use()
