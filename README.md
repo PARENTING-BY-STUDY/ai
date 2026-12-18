@@ -3,7 +3,7 @@
 학습 자료 분석, 퀴즈 생성, 채점, 챗봇을 담당하는 FastAPI 서버입니다.
 현재는 `GET /health`로 서버 상태를 확인할 수 있으며, 기능별 API는 개발 예정입니다.
 
-> **AI 에이전트 필독** · 작업을 시작하기 전에 [CONVENTIONS.md](docs/CONVENTIONS.md)를 포함해 `docs/`와 모든 하위 폴더의 `.md` 파일을 모두 읽어 주세요.
+> **AI 에이전트 필독** · 작업을 시작하기 전에 [git-convention.md](docs/git-convention.md)를 포함해 `docs/`와 모든 하위 폴더의 `.md` 파일을 모두 읽어 주세요.
 
 ## 로컬 실행
 
@@ -42,7 +42,7 @@ uv run --locked pytest
 
 ## 브랜치 규칙
 
-[PR 양식 · 커밋 규칙 · 전체 API별 브랜치](docs/CONVENTIONS.md)
+[PR 양식 · 커밋 규칙 · 전체 API별 브랜치](docs/git-convention.md)
 
 - **API 명세 1개당 작업 브랜치를 최소 1개 생성합니다.** 서로 다른 API는 각각 별도 브랜치에서 작업합니다.
 - 모든 작업 브랜치는 최신 `develop`에서 생성합니다. 개발 기간에는 GitHub PR을 통해 `develop`에만 병합합니다.
@@ -57,16 +57,16 @@ uv run --locked pytest
 | --- | --- |
 | `main` | 프로젝트 최종 결과물 (1회 병합) |
 | `develop` | 개발 기간 중 기능 통합과 검증 |
-| `feature/document-indexing` | AI-API-001 원문 분할 및 임베딩 |
-| `feature/concept-extraction` | AI-API-002 개념 및 관계 추출 |
-| `feature/learning-content` | AI-API-003 학습 콘텐츠 생성 |
-| `feature/festival-content` | AI-API-004 수확제 콘텐츠 생성 |
-| `feature/chat-response` | AI-API-005 챗봇 답변 생성 |
+| `feature/ai-document-indexing` | AI-API-001 원문 분할 및 임베딩 |
+| `feature/ai-concept-extraction` | AI-API-002 개념 및 관계 추출 |
+| `feature/ai-subtopic-content` | AI-API-003 학습 콘텐츠 생성 |
+| `feature/ai-festival-content` | AI-API-004 수확제 콘텐츠 생성 |
+| `feature/ai-chat-response` | AI-API-005 챗봇 답변 생성 |
 | `feature/document-callback` | AI-API-006 자료 처리 완료 알림 전송 |
-| `feature/subjective-grading` | AI-API-007 주관식 채점 |
+| `feature/ai-subjective-grading` | AI-API-007 주관식 채점 |
 | `fix/document-page-number` | 병합 후 원문 페이지 번호 오류 수정 |
 | `refactor/document-indexing` | 병합 후 원문 분할 코드 리팩토링 |
 | `docs/readme` | README 작성 및 수정 |
 | `chore/project-config` | 프로젝트 환경 설정 |
 
-[API 명세서](https://app.notion.com/p/4390e566362580e1afa4ecbdaa03e19b) · [로컬 API 문서](http://127.0.0.1:8000/docs) · [개발 규칙](AGENTS.md)
+[로컬 API 문서](http://127.0.0.1:8000/docs) · [개발 규칙](AGENTS.md)
