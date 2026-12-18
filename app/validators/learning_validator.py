@@ -1,15 +1,16 @@
 """AI-API-003 · LLM 출력 형식·내용 검증
 
-두 단계로 나눈다.
+세 단계로 나눈다.
 1. parse_*_output(): 문자열 → LLM 출력 모델. JSON이 아니거나 최상위 구조가 틀리면 LlmOutputFormatError.
    서비스는 이 오류를 받으면 LLM에 한 번 더 요청한다.
+   목록 안의 항목 하나가 틀린 것은 형식 오류가 아니다. 그 항목만 malformed로 표시해 2단계에서 버린다.
 2. validate_note() / validate_questions(): 항목 하나하나를 검사해 통과한 것만 응답 모델로 바꾼다.
    - 노트 칸: 9종 밖의 type, 빈 내용, 근거 없는 칸은 버린다.
    - 문항: 근거가 없거나(MISSING_EVIDENCE) 유형별 필수 값이 틀리면(INVALID) 버리고 사유를 남긴다.
-     서비스는 이 두 사유로 버려진 문항만 다시 만든다(DEC-AI-003). 중복(DUPLICATE)은 다시 만들지 않는다.
-
-O/X 문장의 참·거짓이 원문으로 정말 확정되는지는 코드로 완벽히 판정할 수 없다.
-그래서 프롬프트에서 근거 원문 위치를 반드시 달게 하고, 여기서는 근거가 실제 입력 원문을 가리키는지만 확인한다.
+     서비스는 이 사유로 버려진 문항만 다시 만든다(DEC-AI-003). 중복(DUPLICATE)은 다시 만들지 않는다.
+3. apply_ox_verdicts(): O/X 문장을 근거 원문과 대조한 판정(별도 LLM 호출 결과)으로 정답을 확인한다.
+   AI-API-003 비고 "O/X는 문장의 참·거짓이 원문 근거로 확정되는지 확인". 정답 O ⇔ SUPPORTED, X ⇔ REFUTED.
+   맞지 않거나 원문으로 확정할 수 없으면(UNCERTAIN) ANSWER_MISMATCH로 버리고 재생성 대상으로 둔다.
 """
 
 import json
@@ -26,12 +27,14 @@ from app.schemas.learning import (
     GradingData,
     LlmContentOutput,
     LlmNoteBlock,
+    LlmOxVerificationOutput,
     LlmQuestion,
     LlmRegenerationOutput,
     MultipleChoiceQuestion,
     NoteBlock,
     NoteBlockType,
     OxQuestion,
+    OxVerdict,
     QuestionKind,
     SourceRef,
     SubjectiveQuestion,
@@ -58,6 +61,7 @@ class LlmOutputFormatError(ValueError):
 class RejectReason(StrEnum):
     MISSING_EVIDENCE = "MISSING_EVIDENCE"  # 원문 근거가 없거나 입력에 없는 위치를 가리킴 → 재생성 대상
     INVALID = "INVALID"  # 유형별 필수 값 누락·불일치(보기 수, 정답 수 등) → 재생성 대상
+    ANSWER_MISMATCH = "ANSWER_MISMATCH"  # O/X 정답이 근거 원문과 맞지 않거나 원문으로 확정되지 않음 → 재생성 대상
     DUPLICATE = "DUPLICATE"  # 이미 있는 문항과 같은 문장 → 버리기만 한다
 
     @property
@@ -138,6 +142,21 @@ def parse_regeneration_output(raw: str) -> LlmRegenerationOutput:
         raise LlmOutputFormatError(f"형식 오류 {error.error_count()}건") from error
 
 
+def parse_ox_verification_output(raw: str) -> dict[int, OxVerdict]:
+    """O/X 검증 응답 → { 문장 번호: 판정 }. 모르는 판정 값이나 읽지 못한 항목은 넣지 않는다(UNCERTAIN 취급)."""
+    try:
+        output = LlmOxVerificationOutput.model_validate(_load_json(raw))
+    except ValidationError as error:
+        raise LlmOutputFormatError(f"형식 오류 {error.error_count()}건") from error
+    verdicts: dict[int, OxVerdict] = {}
+    for result in output.results:
+        if result.is_malformed or result.index is None or result.verdict not in OxVerdict.__members__:
+            continue
+        # 같은 번호가 여러 번 오면 판정이 엇갈릴 수 있어 처음 것만 쓴다.
+        verdicts.setdefault(result.index, OxVerdict(result.verdict))
+    return verdicts
+
+
 # ==================================================
 # 2단계 · 내용 검증
 # ==================================================
@@ -172,6 +191,8 @@ def validate_note(blocks: Sequence[LlmNoteBlock], context: ValidationContext) ->
 
 def _check_common(item: LlmQuestion, context: ValidationContext) -> tuple[RejectReason, str] | None:
     """세 유형 공통 검사. 문제가 없으면 None."""
+    if item.is_malformed:
+        return RejectReason.INVALID, "문항 JSON 형식이 잘못되었습니다."
     if not item.prompt or len(item.prompt) > MAX_PROMPT_LENGTH:
         return RejectReason.INVALID, "문제 문장이 비었거나 너무 깁니다."
     concept_refs = [ref for ref in item.concept_refs if ref in context.concept_refs]
@@ -272,3 +293,28 @@ def validate_questions(
         seen.add(key)
         check.valid.append(converted)
     return check
+
+
+# O/X 정답이 원문과 맞지 않을 때 재생성 프롬프트에 보여 줄 사유
+OX_MISMATCH_REASON = "정답(O/X)이 근거 원문과 맞지 않거나, 근거 원문만으로 참·거짓을 확정할 수 없습니다."
+
+
+def ox_answer_matches(answer: bool, verdict: OxVerdict | None) -> bool:
+    """정답 true(O)는 SUPPORTED, false(X)는 REFUTED일 때만 맞다. 판정이 없거나 UNCERTAIN이면 틀린 것으로 본다."""
+    if answer:
+        return verdict is OxVerdict.SUPPORTED
+    return verdict is OxVerdict.REFUTED
+
+
+def apply_ox_verdicts(check: QuestionCheck, verdicts: dict[int, OxVerdict]) -> None:
+    """check.valid의 O/X 문항을 판정과 대조해, 맞지 않는 문항을 rejected로 옮긴다.
+
+    verdicts의 번호는 check.valid의 순서(0부터)와 같다. 서비스가 그 순서로 검증 프롬프트를 만든다.
+    """
+    kept: list[BaseModel] = []
+    for index, question in enumerate(check.valid):
+        if isinstance(question, OxQuestion) and not ox_answer_matches(question.answer, verdicts.get(index)):
+            check.rejected.append((RejectReason.ANSWER_MISMATCH, OX_MISMATCH_REASON))
+            continue
+        kept.append(question)
+    check.valid = kept

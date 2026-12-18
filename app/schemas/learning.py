@@ -9,9 +9,17 @@
 """
 
 from enum import StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, Self
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationError,
+    field_validator,
+)
 
 from app.schemas.base import CamelModel
 
@@ -27,7 +35,7 @@ MAX_QUESTIONS_PER_KIND = 10
 class NoteBlockType(StrEnum):
     """정리 노트 칸 9종(DOC-API-015 비고의 순서).
 
-    명세 예시에는 QA만 있어서 나머지 이름은 같은 형식(대문자+밑줄)으로 정했다(2026-12-18).
+    값은 ERD tbl_note_block.type의 CHECK 제약과 같아야 한다. 다르면 Spring 저장 시 제약 조건에 걸린다.
     노트 열람(DOC-API-015)과 프론트도 이 값을 그대로 쓴다.
     """
 
@@ -36,9 +44,9 @@ class NoteBlockType(StrEnum):
     COMPARISON_TABLE = "COMPARISON_TABLE"  # 비교표
     TIMELINE = "TIMELINE"  # 연표
     FORMULA_EXAMPLE = "FORMULA_EXAMPLE"  # 공식+예시
-    PASSAGE_EXPLANATION = "PASSAGE_EXPLANATION"  # 구절+풀이
+    EXCERPT_EXPLANATION = "EXCERPT_EXPLANATION"  # 구절+풀이
     CODE_OUTPUT = "CODE_OUTPUT"  # 코드+출력
-    CONFUSION = "CONFUSION"  # 헷갈림
+    COMMON_CONFUSION = "COMMON_CONFUSION"  # 헷갈림
     SUMMARY = "SUMMARY"  # 요약
 
 
@@ -206,6 +214,9 @@ class ErrorResponse(CamelModel):
 
 def _to_str_list(value: Any) -> Any:
     # LLM이 ID를 숫자(101)나 문자열 하나("loc-1")로 줄 때가 있어 문자열 목록으로 맞춘다.
+    # null은 빈 목록으로 본다. 근거(locator_ids)가 null이면 그 항목만 근거 누락으로 걸러진다(DEC-AI-003).
+    if value is None:
+        return []
     if isinstance(value, (str, int)):
         return [str(value)]
     if isinstance(value, list):
@@ -220,12 +231,53 @@ def _to_str(value: Any) -> Any:
     return str(value) if isinstance(value, int) else value
 
 
+def _none_to_list(value: Any) -> Any:
+    return [] if value is None else value
+
+
 StrList = Annotated[list[str], BeforeValidator(_to_str_list)]
 LooseStr = Annotated[str, BeforeValidator(_to_str)]
 
 
 class _LlmModel(BaseModel):
     model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    # 항목 하나를 모델로 읽지 못했을 때 True. 응답 전체를 버리지 않고 이 항목만 걸러 내기 위한 표시다.
+    _malformed: bool = PrivateAttr(default=False)
+
+    @property
+    def is_malformed(self) -> bool:
+        return self._malformed
+
+    @classmethod
+    def malformed(cls) -> Self:
+        item = cls()
+        item._malformed = True
+        return item
+
+
+def _lenient_items(model: type[_LlmModel]) -> BeforeValidator:
+    """목록 안의 항목을 하나씩 읽는다. 읽지 못한 항목은 malformed 표시만 남기고 나머지는 살린다.
+
+    한 문항의 값 하나가 틀렸다고 응답 전체가 형식 오류가 되면 정상 문항까지 다시 만들어야 한다.
+    근거 누락·형식 불량 문항만 재생성한다는 규칙(AI-API-003 비고, DEC-AI-003)을 지키기 위해 항목 단위로 읽는다.
+    목록 자리에 목록이 아닌 값이 오면 그대로 넘겨 최상위 형식 오류로 처리한다.
+    """
+
+    def convert(value: Any) -> Any:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            return value
+        items = []
+        for raw in value:
+            try:
+                items.append(model.model_validate(raw))
+            except ValidationError:
+                items.append(model.malformed())
+        return items
+
+    return BeforeValidator(convert)
 
 
 class LlmNoteBlock(_LlmModel):
@@ -251,7 +303,7 @@ class LlmQuestion(_LlmModel):
     # TIMER_OX
     answer: bool | None = None
     # MULTIPLE_CHOICE
-    options: list[LlmOption] = Field(default_factory=list)
+    options: Annotated[list[LlmOption], BeforeValidator(_none_to_list)] = Field(default_factory=list)
     # SUBJECTIVE
     type: LooseStr = ""
     reference_answer: LooseStr = ""
@@ -262,10 +314,10 @@ class LlmQuestion(_LlmModel):
 class LlmContentOutput(_LlmModel):
     """첫 생성 호출에서 LLM이 돌려주는 JSON 전체."""
 
-    note_blocks: list[LlmNoteBlock] = Field(default_factory=list)
-    timer_ox: list[LlmQuestion] = Field(default_factory=list)
-    multiple_choice: list[LlmQuestion] = Field(default_factory=list)
-    subjective: list[LlmQuestion] = Field(default_factory=list)
+    note_blocks: Annotated[list[LlmNoteBlock], _lenient_items(LlmNoteBlock)] = Field(default_factory=list)
+    timer_ox: Annotated[list[LlmQuestion], _lenient_items(LlmQuestion)] = Field(default_factory=list)
+    multiple_choice: Annotated[list[LlmQuestion], _lenient_items(LlmQuestion)] = Field(default_factory=list)
+    subjective: Annotated[list[LlmQuestion], _lenient_items(LlmQuestion)] = Field(default_factory=list)
 
     def questions_of(self, kind: QuestionKind) -> list[LlmQuestion]:
         return {
@@ -278,4 +330,23 @@ class LlmContentOutput(_LlmModel):
 class LlmRegenerationOutput(_LlmModel):
     """근거 누락 문항 재생성 호출에서 LLM이 돌려주는 JSON. 한 번에 한 유형만 다시 만든다."""
 
-    questions: list[LlmQuestion] = Field(default_factory=list)
+    questions: Annotated[list[LlmQuestion], _lenient_items(LlmQuestion)] = Field(default_factory=list)
+
+
+class OxVerdict(StrEnum):
+    """O/X 문장을 근거 원문과 대조한 판정. 정답 true ⇔ SUPPORTED, false ⇔ REFUTED (AI-API-003 비고)."""
+
+    SUPPORTED = "SUPPORTED"  # 원문이 문장을 참으로 확정
+    REFUTED = "REFUTED"  # 원문이 문장을 거짓으로 확정
+    UNCERTAIN = "UNCERTAIN"  # 원문만으로 참·거짓을 확정할 수 없음
+
+
+class LlmOxVerdict(_LlmModel):
+    index: int | None = None  # 검증 프롬프트의 문장 번호. 없으면 판정을 쓰지 않는다.
+    verdict: LooseStr = ""
+
+
+class LlmOxVerificationOutput(_LlmModel):
+    """O/X 정답 검증 호출에서 LLM이 돌려주는 JSON. 읽지 못한 항목은 판정 없음(UNCERTAIN)으로 본다."""
+
+    results: Annotated[list[LlmOxVerdict], _lenient_items(LlmOxVerdict)] = Field(default_factory=list)
