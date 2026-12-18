@@ -35,7 +35,7 @@ MAX_QUESTIONS_PER_KIND = 10
 class NoteBlockType(StrEnum):
     """정리 노트 칸 9종(DOC-API-015 비고의 순서).
 
-    값은 ERD tbl_note_block.type의 CHECK 제약과 같아야 한다. 다르면 Spring 저장 시 제약 조건에 걸린다.
+    값은 ERD tbl_note_block.block_type의 CHECK 제약과 같아야 한다. 다르면 Spring 저장 시 제약 조건에 걸린다.
     노트 열람(DOC-API-015)과 프론트도 이 값을 그대로 쓴다.
     """
 
@@ -214,7 +214,8 @@ class ErrorResponse(CamelModel):
 
 def _to_str_list(value: Any) -> Any:
     # LLM이 ID를 숫자(101)나 문자열 하나("loc-1")로 줄 때가 있어 문자열 목록으로 맞춘다.
-    # null은 빈 목록으로 본다. 근거(locator_ids)가 null이면 그 항목만 근거 누락으로 걸러진다(DEC-AI-003).
+    # default_factory=list는 필드를 생략했을 때만 적용된다. 명시적인 null은 타입 검사 전에 []로 바꾼다.
+    # 그래야 응답 전체를 파싱한 뒤 locator_ids가 빈 문항만 근거 누락으로 분류해 다시 만들 수 있다. (AI-API-003)
     if value is None:
         return []
     if isinstance(value, (str, int)):
@@ -342,8 +343,18 @@ class OxVerdict(StrEnum):
 
 
 class LlmOxVerdict(_LlmModel):
-    index: int | None = None  # 검증 프롬프트의 문장 번호. 없으면 판정을 쓰지 않는다.
+    index: int | None = Field(default=None, ge=0)
     verdict: LooseStr = ""
+
+    @field_validator("index", mode="before")
+    @classmethod
+    def validate_index(cls, value: Any) -> int | str | None:
+        # false/true가 0/1번 문항의 근거 판정으로 연결되는 것을 막는다. (AI-API-003)
+        if value is None or type(value) is int:
+            return value
+        if isinstance(value, str) and value.isascii() and value.isdecimal():
+            return value
+        raise ValueError("문장 번호는 0 이상의 정수여야 합니다.")
 
 
 class LlmOxVerificationOutput(_LlmModel):

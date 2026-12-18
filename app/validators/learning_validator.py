@@ -152,8 +152,11 @@ def parse_ox_verification_output(raw: str) -> dict[int, OxVerdict]:
     for result in output.results:
         if result.is_malformed or result.index is None or result.verdict not in OxVerdict.__members__:
             continue
-        # 같은 번호가 여러 번 오면 판정이 엇갈릴 수 있어 처음 것만 쓴다.
-        verdicts.setdefault(result.index, OxVerdict(result.verdict))
+        # setdefault는 문장 번호별 첫 판정을 보존한다. 이후 판정이 한 번이라도 다르면
+        # UNCERTAIN을 유지해 apply_ox_verdicts에서 해당 문항만 재생성 대상으로 보낸다. (AI-API-003)
+        verdict = OxVerdict(result.verdict)
+        if verdicts.setdefault(result.index, verdict) != verdict:
+            verdicts[result.index] = OxVerdict.UNCERTAIN
     return verdicts
 
 

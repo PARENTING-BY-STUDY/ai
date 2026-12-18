@@ -1,0 +1,3 @@
+# 두 파일은 저장소에서도 CRLF를 사용한다. 줄 끝 CR만 공백 검사에서 구분한다.
+test_learning_service.py whitespace=cr-at-eol,blank-at-eol,blank-at-eof,space-before-tab
+test_learning_validator.py whitespace=cr-at-eol,blank-at-eol,blank-at-eof,space-before-tab

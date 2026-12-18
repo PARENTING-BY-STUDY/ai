@@ -14,7 +14,7 @@ from app.repositories.learning_context_repository import (
     EvidenceChunk,
     InMemoryLearningContextRepository,
 )
-from app.schemas.learning import SubtopicContentRequest
+from app.schemas.learning import NoteBlockType, SubtopicContentRequest
 from app.services.learning_content_service import (
     LearningContentError,
     LearningContentService,
@@ -219,6 +219,60 @@ def test_limit_evidence_keeps_order_and_first_chunk():
 
 
 # ---------- 리뷰 반영: 항목 단위 검증 ----------
+
+
+def test_note_codes_in_prompt_and_response_match_schema():
+    blocks = [
+        {"block_ref": f"block-{i}", "type": code.value, "content": f"설명 {i}", "locator_ids": ["loc-1"]}
+        for i, code in enumerate(NoteBlockType, start=1)
+    ]
+    llm = FakeLlm(content([ox("정상 문항")], blocks=blocks))
+    result = run(make(llm, repo()))
+    # 출력 예시에도 QA가 등장하므로 유형 목록에서만 '코드(설명)'의 코드를 추출한다.
+    assert set(re.findall(r"\b[A-Z_]+(?=\()", llm.prompts[0].split("- type:")[1].split("- content:")[0])) == {
+        code.value for code in NoteBlockType
+    }
+    assert [block.type for block in result.note_chapter.blocks] == list(NoteBlockType)
+
+
+def test_null_evidence_in_choice_and_subjective_preserves_valid_items_on_retry():
+    # 주관식은 첫 재시도에서도 근거가 빠진다. 두 번째 재시도까지 기존 정상 문항을 유지해야 한다.
+    llm = FakeLlm(
+        content(
+            multiple_choice=[choice("정상 선택형"), choice("근거 누락") | {"locator_ids": None}],
+            subjective_items=[subjective("정상 주관식"), subjective("근거 누락") | {"locator_ids": None}],
+        ),
+        regen(choice("새 선택형")),
+        regen(subjective("재시도 근거 누락") | {"locator_ids": None}),
+        regen(subjective("새 주관식")),
+    )
+    result = run(make(llm, repo()))
+    assert [q.prompt for q in result.questions.multiple_choice] == ["정상 선택형", "새 선택형"]
+    assert [q.prompt for q in result.questions.subjective] == ["정상 주관식", "새 주관식"]
+    assert len(llm.prompts) == 4
+    assert all("문항 중 1개" in prompt for prompt in llm.prompts[1:])
+
+
+def test_conflicting_verdicts_regenerate_only_disputed_ox():
+    # 0번은 참과 거짓 판정이 모두 왔다. 1번은 이미 검증됐으므로 두 번째 요청에는 0번만 들어간다.
+    verifier = FakeLlm(
+        json.dumps({"results": [
+            {"index": 0, "verdict": "SUPPORTED"},
+            {"index": 1, "verdict": "SUPPORTED"},
+            {"index": 0, "verdict": "REFUTED"},
+        ]}),
+        json.dumps({"results": [{"index": 0, "verdict": "REFUTED"}]}),
+    )
+    llm = FakeLlm(
+        content([ox("광합성은 핵에서 일어난다."), ox("광합성은 엽록체에서 일어난다.")]),
+        regen(ox("광합성은 핵에서 일어난다.", False)),
+    )
+    result = run(make(llm, repo(), ox_verifier=verifier))
+    assert [(q.prompt, q.answer) for q in result.questions.timer_ox] == [
+        ("광합성은 엽록체에서 일어난다.", True), ("광합성은 핵에서 일어난다.", False),
+    ]
+    assert "TIMER_OX 문항 중 1개" in llm.prompts[1]
+    assert "광합성은 엽록체에서 일어난다.</문장>" not in verifier.prompts[1]
 
 
 def test_null_locator_ids_regenerates_only_that_question():

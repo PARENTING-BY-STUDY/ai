@@ -4,6 +4,7 @@
 """
 
 import json
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -132,3 +133,60 @@ def test_not_configured_server_is_503(api):
     response = api.post(URL, headers=HEADERS, json=BODY)
     assert response.status_code == 503
     assert _error(response) == "AI_SERVICE_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("scenario, status", [
+    ("ok", 200), ("outside", 422), ("empty", 422), ("db_error", 503), ("bad_index", 422),
+])
+def test_learning_database_path(api, monkeypatch, scenario, status):
+    # 서비스 조립부터 검증한다. 외부 연결과 모델 응답만 대체한다. (AI-API-003)
+    app.dependency_overrides.pop(get_learning_service, None)
+    driver, pool = MagicMock(), MagicMock()
+    session = driver.session.return_value.__aenter__.return_value
+    conn = pool.connection.return_value.__aenter__.return_value
+    monkeypatch.setattr(app.state, "neo4j", driver)
+    monkeypatch.setattr(app.state, "postgres", pool)
+    row = dict(document="50", key="concept-1", chunks=["8", "8"], name="광합성",
+               definition="", confusions=["핵"], conditions=[], exceptions=[])
+    graph = MagicMock()
+    graph.__aiter__.return_value = [] if scenario == "empty" else [
+        row | {"document": "77", "chunks": ["99"]},
+        row | {"key": "outside", "chunks": ["100"]},
+    ]
+    if scenario not in ("outside", "empty"):
+        graph.__aiter__.return_value.append(row)
+    session.run = AsyncMock(return_value=graph)
+    cursor = MagicMock()
+    cursor.__aiter__.return_value = [(50, 42, 3, None, None, None, None, "광합성은 핵에서 일어나지 않는다.")]
+    conn.execute = AsyncMock(return_value=cursor)
+    if scenario == "db_error":
+        conn.execute.side_effect = TimeoutError()
+
+    output = json.loads(LLM_OUTPUT)
+    output["multiple_choice"] = output["subjective"] = []
+    output["note_blocks"][0]["locator_ids"] = output["timer_ox"][0]["locator_ids"] = ["42"]
+    verdict = {"index": False if scenario == "bad_index" else 0, "verdict": "REFUTED"}
+    llm = AsyncMock()
+    llm.generate.side_effect = [
+        json.dumps(output), json.dumps({"results": [verdict]}),
+        *[json.dumps({"questions": []}) for _ in range(3)],
+    ]
+    monkeypatch.setattr(app.state, "llm_client", llm)
+    response = api.post(URL, headers=HEADERS, json=BODY)
+    assert response.status_code == status
+    session.run.assert_awaited_once()
+    assert session.run.await_args.kwargs == {"documents": ["50"], "refs": ["concept-1"]}
+    if scenario in ("outside", "empty"):
+        conn.execute.assert_not_awaited()
+    else:
+        assert conn.execute.await_args.args[1] == ([50], [8])
+        pool.connection.return_value.__aexit__.assert_awaited_once()
+    if scenario == "ok":
+        assert response.json()["questions"]["TIMER_OX"][0]["sources"] == [
+            {"documentId": "50", "locatorId": "42", "locator": "p.3"}
+        ]
+        assert "광합성은 핵에서 일어나지 않는다." in llm.generate.await_args.args[0]
+    elif scenario == "bad_index":
+        assert llm.generate.await_count == 5
+    else:
+        llm.generate.assert_not_awaited()

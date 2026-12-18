@@ -6,6 +6,8 @@ POST /internal/ai/v1/subtopic-content-generations
 """
 
 from collections.abc import Callable
+from contextlib import asynccontextmanager
+from functools import partial
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
@@ -13,6 +15,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
+from app.api.deps import get_neo4j, get_postgres
+from app.repositories.learning_context_repository import DbLearningContextRepository
 from app.schemas.learning import (
     ErrorResponse,
     SubtopicContentRequest,
@@ -67,17 +71,20 @@ router = APIRouter(tags=["learning"], route_class=LearningRoute)
 
 
 def get_learning_service(request: Request) -> LearningContentService:
-    """요청마다 서비스를 조립한다.
-
-    저장소는 app.state.learning_context_repository에서 꺼낸다.
-    아직 DB 구현이 없어 lifespan에서 넣지 않으므로 실제 서버에서는 503이 난다.
-    테스트는 app.dependency_overrides로 메모리 구현을 넣은 서비스로 바꿔 끼운다.
-    """
+    """요청별 저장소를 구성하고, DB 연결은 원문·개념 조회 중에만 빌린다."""
     state = request.app.state
     llm = getattr(state, "llm_client", None)
     contexts = getattr(state, "learning_context_repository", None)
-    if llm is None or contexts is None:
+    if llm is None:
         raise LearningContentError.unavailable()
+    if contexts is None:
+        if state.postgres is None or state.neo4j is None:
+            raise LearningContentError.unavailable()
+        # 공통 의존성의 정리 코드를 조회 직후 실행해 모델 응답 대기 중에는 연결을 점유하지 않는다.
+        contexts = DbLearningContextRepository(
+            partial(asynccontextmanager(get_postgres), request),
+            partial(asynccontextmanager(get_neo4j), request),
+        )
     return LearningContentService(llm, contexts)
 
 

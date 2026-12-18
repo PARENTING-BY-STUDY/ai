@@ -210,16 +210,27 @@ def test_ox_contradicting_source_is_rejected(context):
     assert check.regenerate_count == 3
 
 
+@pytest.mark.parametrize("index", [False, True, 0.0, 1.0, -1, "-1", "1.0", None])
+def test_invalid_verdict_index_cannot_vote_for_another_question(index):
+    raw = json.dumps({"results": [
+        {"index": index, "verdict": "SUPPORTED"},
+        {"index": "2", "verdict": "REFUTED"},
+    ]})
+    assert parse_ox_verification_output(raw) == {2: OxVerdict.REFUTED}
+
+
 def test_parse_ox_verification_output():
+    # 같은 번호에 참·거짓·참이 오더라도 다수결로 정답을 확정하지 않는다. (AI-API-003)
     raw = json.dumps({"results": [
         {"index": 0, "verdict": "SUPPORTED"},
-        {"index": 0, "verdict": "REFUTED"},  # 같은 번호는 처음 것만
+        {"index": 0, "verdict": "REFUTED"},  # 판정 충돌
+        {"index": 0, "verdict": "SUPPORTED"},  # 이후에도 충돌 유지
         {"index": 1, "verdict": "MAYBE"},  # 모르는 값 → 판정 없음
         {"verdict": "REFUTED"},  # 번호 없음 → 무시
         "문자열",
         {"index": "2", "verdict": "REFUTED"},
     ]})
-    assert parse_ox_verification_output(raw) == {0: OxVerdict.SUPPORTED, 2: OxVerdict.REFUTED}
+    assert parse_ox_verification_output(raw) == {0: OxVerdict.UNCERTAIN, 2: OxVerdict.REFUTED}
 
 
 @pytest.mark.parametrize("raw", ["JSON 아님", "[]", '{"results": "문자열"}'])

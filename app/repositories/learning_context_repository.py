@@ -6,14 +6,17 @@
 2. 개념 정보: 소주제 개념(conceptRefs)의 이름·정의, 혼동 개념, 적용 조건·예외
    → Neo4j (AI-API-002가 저장). 타이머 O/X 함정 문장의 재료가 된다(기획서 6-1).
 
-아직 실제 DB 구현이 없으므로 인터페이스(Protocol)와 메모리 구현만 둔다.
-명세의 "없을 때 대체(소주제 구성 고정 JSON)"는 메모리 구현에 고정 데이터를 넣어서 쓴다.
-PostgreSQL·Neo4j 구현은 AI-API-001과 DOC-API-013(커리큘럼)이 develop에 merge된 뒤 추가한다.
+DB 구현은 AI-API-002의 개념 키와 청크 ID로 원문을 찾는다.
+메모리 구현은 고정 데이터를 사용하는 테스트 전용이다.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from typing import Protocol
+
+from neo4j import AsyncSession
+from psycopg import AsyncConnection
 
 
 @dataclass(frozen=True)
@@ -56,6 +59,92 @@ class LearningContextRepository(Protocol):
     ) -> list[ConceptContext]:
         """요청한 개념의 정보를 돌려준다. 그래프에 없는 개념은 빠질 수 있다."""
         ...
+
+
+_CONCEPTS = """
+MATCH (d:Document)-[:HAS_CONCEPT]->(c:Concept)-[:EVIDENCED_BY]->(ch:Chunk)
+WHERE d.documentId = c.documentId AND toString(c.documentId) IN $documents AND c.key IN $refs
+WITH c, collect(DISTINCT toString(ch.chunkId)) AS chunks
+OPTIONAL MATCH (c)-[:CONFUSED_WITH]-(other:Concept)
+WHERE other.documentId = c.documentId
+WITH c, chunks, collect(DISTINCT other.name) AS confusions
+OPTIONAL MATCH (c)-[r:HAS_CONDITION|HAS_EXCEPTION]->(rule:Rule)
+RETURN toString(c.documentId) AS document, c.key AS key, c.name AS name,
+       c.definition AS definition, chunks, confusions,
+       collect(DISTINCT CASE WHEN type(r) = 'HAS_CONDITION' THEN rule.text END) AS conditions,
+       collect(DISTINCT CASE WHEN type(r) = 'HAS_EXCEPTION' THEN rule.text END) AS exceptions
+ORDER BY document, key
+"""
+
+# 자료와 청크를 쌍으로 대조한다. 같은 위치의 여러 청크는 하나로 합쳐 locator_id 중복을 막는다.
+_EVIDENCE = """
+SELECT l.source_id, l.locator_id, l.page_no, l.line_start, l.line_end, l.heading, l.paragraph_no,
+       string_agg(c.chunk_text, E'\\n' ORDER BY c.chunk_id)
+FROM unnest(%s::bigint[], %s::bigint[]) AS allowed(source_id, chunk_id)
+JOIN public.tbl_source_chunk c ON c.chunk_id = allowed.chunk_id
+JOIN public.tbl_source_locator l ON l.locator_id = c.locator_id AND l.source_id = allowed.source_id
+GROUP BY l.locator_id
+ORDER BY l.source_id, l.page_no, l.line_start, l.paragraph_no, l.locator_id
+"""
+
+
+def _location(page, start, end, heading, paragraph) -> str:
+    if page is not None:
+        return f"p.{page}"
+    if start is not None:
+        position = f"{start}~{end}줄" if end is not None and end != start else f"{start}줄"
+    else:
+        position = f"{paragraph}문단" if paragraph is not None else ""
+    return " · ".join(part for part in (heading, position) if part)
+
+
+class DbLearningContextRepository:
+    """요청 안에서 동일한 자료·개념 조합의 그래프 결과를 한 번만 읽는다. (AI-API-003)"""
+
+    def __init__(
+        self,
+        connection: Callable[[], AbstractAsyncContextManager[AsyncConnection]],
+        session: Callable[[], AbstractAsyncContextManager[AsyncSession]],
+    ):
+        self._connection = connection
+        self._session = session
+        self._cache = {}
+
+    async def _graph(self, document_ids, concept_refs):
+        if not document_ids or not concept_refs:
+            return []
+        key = (tuple(document_ids), tuple(concept_refs))
+        if key not in self._cache:
+            async with self._session() as session:
+                result = await session.run(_CONCEPTS, documents=list(document_ids), refs=list(concept_refs))
+                self._cache[key] = [
+                    row async for row in result
+                    if row["document"] in document_ids and row["key"] in concept_refs
+                ]
+        return self._cache[key]
+
+    async def find_evidence(self, document_ids: Sequence[str], concept_refs: Sequence[str]) -> list[EvidenceChunk]:
+        rows = await self._graph(document_ids, concept_refs)
+        pairs = {(int(row["document"]), int(chunk)) for row in rows for chunk in row["chunks"]}
+        if not pairs:
+            return []
+        documents, chunks = zip(*sorted(pairs))
+        async with self._connection() as conn:
+            cursor = await conn.execute(_EVIDENCE, (list(documents), list(chunks)))
+            evidence = []
+            async for doc, locator, page, start, end, heading, paragraph, content in cursor:
+                position = _location(page, start, end, heading, paragraph)
+                if position and str(doc) in document_ids:
+                    evidence.append(EvidenceChunk(str(doc), str(locator), position, content))
+            return evidence
+
+    async def find_concepts(self, document_ids: Sequence[str], concept_refs: Sequence[str]) -> list[ConceptContext]:
+        rows = await self._graph(document_ids, concept_refs)
+        return [
+            ConceptContext(row["key"], row["name"] or "", row["definition"] or "",
+                           tuple(row["confusions"]), tuple(row["conditions"]), tuple(row["exceptions"]))
+            for row in rows
+        ]
 
 
 class InMemoryLearningContextRepository:
