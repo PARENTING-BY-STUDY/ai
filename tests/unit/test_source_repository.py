@@ -35,7 +35,7 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-# ---------- 정상 (4개) ----------
+# ---------- 정상 (5개) ----------
 
 def test_save_chunks_in_order_and_complete():
     # 정상 1: 청크를 원문 순서대로 저장하고, 시도를 COMPLETED로 기록한다.
@@ -74,6 +74,16 @@ def test_mark_failed_with_code_and_reason():
     )
 
 
+def test_has_processing_attempt_until_finished():
+    # 정상 5: 처리 중이면 True, 결과를 기록한 뒤에는 False다.
+    repo = repo_with()
+    assert _run(repo.has_processing_attempt(SOURCE_ID, ATTEMPT_ID)) is True
+
+    _run(repo.mark_completed(SOURCE_ID, ATTEMPT_ID))
+
+    assert _run(repo.has_processing_attempt(SOURCE_ID, ATTEMPT_ID)) is False
+
+
 # ---------- 막힘 (3개) ----------
 
 @pytest.mark.parametrize(
@@ -91,6 +101,8 @@ def test_reject_when_not_my_processing_attempt(attempt, attempt_id):
     # 막힘 1: 처리 중인 내 INDEXING 시도가 아니면 청크를 하나도 넣지 않고, 시도 행도 그대로 둔다.
     repo = repo_with(attempt)
     status_before = attempt.status_code
+    # 접수 전 확인도 같은 조건으로 거른다.
+    assert _run(repo.has_processing_attempt(SOURCE_ID, attempt_id)) is False
 
     with pytest.raises(AttemptMismatchError):
         _run(repo.save_chunks(SOURCE_ID, attempt_id, [page(1, "고려")], [[0.1]]))

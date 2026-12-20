@@ -36,6 +36,10 @@ class SourceRepository(Protocol):
         """청크가 이미 있으면 True. 재요청은 새로 만들지 않고 건너뛴다."""
         ...
 
+    async def has_processing_attempt(self, source_id: int, source_attempt_id: int) -> bool:
+        """이 자료의 처리 중인 INDEXING 시도면 True. 접수 전에 확인한다."""
+        ...
+
     async def save_chunks(
         self, source_id: int, source_attempt_id: int, chunks: list[SourceText], vectors: list[list[float]]
     ) -> None:
@@ -66,6 +70,15 @@ SELECT EXISTS (
     FROM public.tbl_source_locator l
     JOIN public.tbl_source_chunk c ON c.locator_id = l.locator_id
     WHERE l.source_id = %s
+)
+"""
+
+# 처리 중인 내 INDEXING 시도인지. 조건은 _FINISH_ATTEMPT의 WHERE와 같다.
+_HAS_PROCESSING_ATTEMPT = """
+SELECT EXISTS (
+    SELECT 1
+    FROM public.tbl_source_processing_attempt
+    WHERE source_attempt_id = %s AND source_id = %s AND stage_code = %s AND status_code = %s
 )
 """
 
@@ -128,6 +141,16 @@ class DbSourceRepository:
         async with self._connection() as conn:
             row = await (await conn.execute(_HAS_CHUNKS, (source_id,))).fetchone()
             # EXISTS는 항상 한 행(True/False)을 돌려준다.
+            return row[0]
+
+    async def has_processing_attempt(self, source_id: int, source_attempt_id: int) -> bool:
+        """처리 중인 내 INDEXING 시도인지 (True / False)"""
+        async with self._connection() as conn:
+            row = await (
+                await conn.execute(
+                    _HAS_PROCESSING_ATTEMPT, (source_attempt_id, source_id, INDEXING_STAGE, PROCESSING)
+                )
+            ).fetchone()
             return row[0]
 
     async def save_chunks(
@@ -202,6 +225,10 @@ class InMemorySourceRepository:
         # 목록이 없거나 비어 있으면 False.
         return bool(self.chunks.get(source_id))
 
+    async def has_processing_attempt(self, source_id: int, source_attempt_id: int) -> bool:
+        """처리 중인 내 INDEXING 시도인지 (True / False)"""
+        return self._is_processing(source_id, source_attempt_id)
+
     async def save_chunks(
         self, source_id: int, source_attempt_id: int, chunks: list[SourceText], vectors: list[list[float]]
     ) -> None:
@@ -231,15 +258,19 @@ class InMemorySourceRepository:
         failure_reason: str | None = None,
     ) -> None:
         """시도 행에 결과를 기록한다."""
-        attempt = self.attempts.get(source_attempt_id)
-        # DB 구현의 UPDATE 조건과 같다. 하나라도 어긋나면 기록하지 않는다.
-        if (
-            attempt is None
-            or attempt.source_id != source_id
-            or attempt.stage_code != INDEXING_STAGE
-            or attempt.status_code != PROCESSING
-        ):
+        if not self._is_processing(source_id, source_attempt_id):
             raise AttemptMismatchError("처리 중인 INDEXING 시도를 찾을 수 없습니다.")
+        attempt = self.attempts[source_attempt_id]
         attempt.status_code = status
         attempt.failure_code = failure_code
         attempt.failure_reason = failure_reason
+
+    def _is_processing(self, source_id: int, source_attempt_id: int) -> bool:
+        """처리 중인 내 INDEXING 시도인지. DB 구현의 WHERE 조건과 같다."""
+        attempt = self.attempts.get(source_attempt_id)
+        return (
+            attempt is not None
+            and attempt.source_id == source_id
+            and attempt.stage_code == INDEXING_STAGE
+            and attempt.status_code == PROCESSING
+        )
