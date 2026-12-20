@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     spring_base_url: str = "http://localhost:8080"
     ai_service_token: SecretStr = SecretStr("")
 
+    # Spring과 함께 쓰는 원본 파일 공유 폴더. 비워 두면 자료 처리 요청은 503이다.
+    source_storage_root: str = ""
+
     # 모의 응답은 개발자가 명시적으로 활성화할 때만 사용한다.
     fake_llm: bool = False
     fake_llm_delay_seconds: float = Field(3, ge=0)

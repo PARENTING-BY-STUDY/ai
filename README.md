@@ -23,6 +23,7 @@ uv run fastapi dev
 - **OpenAI** · `OPENAI_API_KEY`는 Windows 사용자 환경 변수에 등록하고 터미널을 다시 엽니다.
 - **모의 응답** · `.env`에서 `FAKE_LLM=true`로 설정하면 고정 응답을 사용하고 임베딩 호출은 차단합니다.
 - **DB와 Spring** · [.env.example](.env.example)을 참고해 `.env`를 설정합니다. `AI_SERVICE_TOKEN`은 Spring과 같은 값을 사용합니다.
+- **원본 파일 공유 폴더** · `SOURCE_STORAGE_ROOT`에 Spring이 원본 파일을 저장하는 폴더 경로를 설정합니다. 비워 두면 자료 처리 요청(AI-API-001)은 503으로 응답합니다.
 
 ## 테스트
 
