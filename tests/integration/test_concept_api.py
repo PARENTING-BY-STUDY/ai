@@ -148,14 +148,15 @@ def db_path(api, monkeypatch):
 
     session.execute_write = AsyncMock(side_effect=write)
     cursor = MagicMock()
-    cursor.fetchall = AsyncMock(return_value=[(1, "광합성은 엽록체에서 일어난다.")])
+    # 조회 행은 (청크 ID, 본문, 원문 위치 제목)이다. PDF는 제목이 없어 None이다.
+    cursor.fetchall = AsyncMock(return_value=[(1, "광합성은 엽록체에서 일어난다.", None)])
     conn.execute = AsyncMock(return_value=cursor)
     llm.generate.return_value = LLM_OUTPUT
     return api, conn, session, tx, llm
 
 
 # 같은 테스트를 자료 없음, 청크 없음, 공백뿐인 청크 순으로 세 번 실행한다.
-@pytest.mark.parametrize(("rows", "status"), [([], 404), ([(None, None)], 422), ([(1, " ")], 422)])
+@pytest.mark.parametrize(("rows", "status"), [([], 404), ([(None, None, None)], 422), ([(1, " ", None)], 422)])
 def test_missing_source_or_chunks_skips_model_and_graph(db_path, rows, status):
     api, conn, session, _, llm = db_path
     conn.execute.return_value.fetchall.return_value = rows

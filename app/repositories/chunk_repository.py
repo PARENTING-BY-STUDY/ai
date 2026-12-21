@@ -19,6 +19,9 @@ class SourceChunk:
 
     chunk_id: str  # tbl_source_chunk의 ID. LLM 출력의 근거(chunk_ids)와 이 값을 대조한다.
     content: str  # 청크 본문(사용자 자료 원문). 로그에 남기지 않는다.
+    # 원문 위치의 제목(tbl_source_locator.heading). 원 단원 경계를 정할 때 쓴다.
+    # PDF는 제목 칸을 채우지 않으므로 None이다. 이때는 모델이 표시한 단원 경계를 쓴다.
+    heading: str | None = None
 
 
 class ChunkRepository(Protocol):
@@ -39,7 +42,7 @@ class ChunkRepository(Protocol):
 # LEFT JOIN은 연결된 위치나 청크가 없어도 자료 행을 남긴다. 아래의 404/422 구분에 필요하다.
 # 같은 위치에 청크가 여러 개면 마지막 정렬 기준인 chunk_id로 읽는 순서를 일정하게 유지한다.
 _SOURCE_CHUNKS = """
-SELECT c.chunk_id, c.chunk_text
+SELECT c.chunk_id, c.chunk_text, l.heading
 FROM public.tbl_source AS s
 LEFT JOIN public.tbl_source_locator AS l ON l.source_id = s.source_id
 LEFT JOIN public.tbl_source_chunk AS c ON c.locator_id = l.locator_id
@@ -73,7 +76,11 @@ class PostgresChunkRepository:
         if not rows:
             return None
         # 실제 청크 번호는 문자열로 맞춰 모델이 반환한 chunk_ids와 비교한다. (AI-API-002)
-        return [SourceChunk(str(key), content) for key, content in rows if key is not None]
+        return [
+            SourceChunk(str(key), content, heading)
+            for key, content, heading in rows
+            if key is not None
+        ]
 
 
 class InMemoryChunkRepository:
