@@ -136,7 +136,7 @@ def test_not_configured_server_is_503(api):
 
 
 @pytest.mark.parametrize("scenario, status", [
-    ("ok", 200), ("outside", 422), ("empty", 422), ("db_error", 503), ("bad_index", 422),
+    ("ok", 200), ("blank_heading", 200), ("outside", 422), ("empty", 422), ("db_error", 503), ("bad_index", 422),
 ])
 def test_learning_database_path(api, monkeypatch, scenario, status):
     # 서비스 조립부터 검증한다. 외부 연결과 모델 응답만 대체한다. (AI-API-003)
@@ -146,8 +146,10 @@ def test_learning_database_path(api, monkeypatch, scenario, status):
     conn = pool.connection.return_value.__aenter__.return_value
     monkeypatch.setattr(app.state, "neo4j", driver)
     monkeypatch.setattr(app.state, "postgres", pool)
-    row = dict(document="50", key="concept-1", chunks=["8", "8"], name="광합성",
-               definition="", confusions=["핵"], conditions=[], exceptions=[])
+    row = {
+        "document": "50", "key": "concept-1", "chunks": ["8", "8"], "name": "광합성",
+        "definition": "", "confusions": ["핵"], "conditions": [], "exceptions": [],
+    }
     graph = MagicMock()
     graph.__aiter__.return_value = [] if scenario == "empty" else [
         row | {"document": "77", "chunks": ["99"]},
@@ -158,6 +160,8 @@ def test_learning_database_path(api, monkeypatch, scenario, status):
     session.run = AsyncMock(return_value=graph)
     cursor = MagicMock()
     cursor.__aiter__.return_value = [(50, 42, 3, None, None, None, None, "광합성은 핵에서 일어나지 않는다.")]
+    if scenario == "blank_heading":
+        cursor.__aiter__.return_value = [(50, 42, None, None, None, " ", None, "광합성은 핵에서 일어나지 않는다.")]
     conn.execute = AsyncMock(return_value=cursor)
     if scenario == "db_error":
         conn.execute.side_effect = TimeoutError()
@@ -181,9 +185,10 @@ def test_learning_database_path(api, monkeypatch, scenario, status):
     else:
         assert conn.execute.await_args.args[1] == ([50], [8])
         pool.connection.return_value.__aexit__.assert_awaited_once()
-    if scenario == "ok":
+    if scenario in ("ok", "blank_heading"):
+        location = "p.3" if scenario == "ok" else "원문 위치 42"
         assert response.json()["questions"]["TIMER_OX"][0]["sources"] == [
-            {"documentId": "50", "locatorId": "42", "locator": "p.3"}
+            {"documentId": "50", "locatorId": "42", "locator": location}
         ]
         assert "광합성은 핵에서 일어나지 않는다." in llm.generate.await_args.args[0]
     elif scenario == "bad_index":

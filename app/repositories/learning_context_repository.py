@@ -39,6 +39,7 @@ class ConceptContext:
     confusions: tuple[str, ...] = field(default_factory=tuple)  # 헷갈리기 쉬운 개념 이름
     conditions: tuple[str, ...] = field(default_factory=tuple)  # 적용 조건
     exceptions: tuple[str, ...] = field(default_factory=tuple)  # 예외
+    document_id: str | None = None
 
 
 class LearningContextRepository(Protocol):
@@ -95,7 +96,7 @@ def _location(page, start, end, heading, paragraph) -> str:
         position = f"{start}~{end}줄" if end is not None and end != start else f"{start}줄"
     else:
         position = f"{paragraph}문단" if paragraph is not None else ""
-    return " · ".join(part for part in (heading, position) if part)
+    return " · ".join(part for part in ((heading or "").strip(), position) if part)
 
 
 class DbLearningContextRepository:
@@ -134,7 +135,9 @@ class DbLearningContextRepository:
             evidence = []
             async for doc, locator, page, start, end, heading, paragraph, content in cursor:
                 position = _location(page, start, end, heading, paragraph)
-                if position and str(doc) in document_ids:
+                if str(doc) in document_ids:
+                    # 쪽·제목이 비어도 실제 원문 위치 번호는 유지한다. (AI-API-003)
+                    position = position or f"원문 위치 {locator}"
                     evidence.append(EvidenceChunk(str(doc), str(locator), position, content))
             return evidence
 
@@ -142,7 +145,8 @@ class DbLearningContextRepository:
         rows = await self._graph(document_ids, concept_refs)
         return [
             ConceptContext(row["key"], row["name"] or "", row["definition"] or "",
-                           tuple(row["confusions"]), tuple(row["conditions"]), tuple(row["exceptions"]))
+                           tuple(row["confusions"]), tuple(row["conditions"]), tuple(row["exceptions"]),
+                           document_id=row["document"])
             for row in rows
         ]
 
@@ -157,7 +161,7 @@ class InMemoryLearningContextRepository:
         concept_locators: dict[str, Sequence[str]] | None = None,
     ):
         self._evidence = list(evidence)
-        self._concepts = {concept.concept_id: concept for concept in concepts}
+        self._concepts = list(concepts)
         # { conceptId: [locatorId, ...] } 개념이 설명된 원문 위치. 없으면 허용된 자료의 원문 전체를 쓴다.
         self._concept_locators = {key: set(value) for key, value in (concept_locators or {}).items()}
 
@@ -176,4 +180,9 @@ class InMemoryLearningContextRepository:
     async def find_concepts(
         self, document_ids: Sequence[str], concept_refs: Sequence[str]
     ) -> list[ConceptContext]:
-        return [self._concepts[ref] for ref in concept_refs if ref in self._concepts]
+        if not document_ids:
+            return []
+        return [
+            concept for ref in concept_refs for concept in self._concepts
+            if concept.concept_id == ref and (concept.document_id is None or concept.document_id in document_ids)
+        ]
