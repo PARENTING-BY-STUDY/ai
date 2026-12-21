@@ -20,7 +20,7 @@ from app.repositories.learning_context_repository import ConceptContext, Evidenc
 from app.schemas.learning import NoteBlock, NoteBlockType, QuestionKind
 
 # 프롬프트 버전. 프롬프트를 바꾸면 올려서, 결과가 어느 버전으로 만들어졌는지 로그로 추적한다.
-PROMPT_VERSION = "learning-content-v3"
+PROMPT_VERSION = "learning-content-v4"
 
 # 형식 오류로 다시 물을 때 프롬프트 끝에 붙인다.
 RETRY_SUFFIX = "\n\n[주의] 직전 응답이 약속한 JSON 형식이 아니었다. 설명 없이 JSON 객체 하나만 다시 출력한다."
@@ -100,26 +100,38 @@ _OUTPUT_FORMAT = """\
 
 def _format_concepts(concepts: Sequence[ConceptContext], concept_refs: Sequence[str]) -> str:
     """개념 정보를 JSON 한 줄씩으로 만든다. 그래프에 없는 개념도 ID는 보여 준다."""
-    by_id = {concept.concept_id: concept for concept in concepts}
+    # 서로 다른 자료의 동명 개념은 정의와 조건이 다를 수 있어 자료별로 한 줄씩 유지한다.
+    by_id: dict[str, list[ConceptContext]] = {}
+    for concept in concepts:
+        by_id.setdefault(concept.concept_id, []).append(concept)
     lines = []
     for ref in concept_refs:
-        concept = by_id.get(ref, ConceptContext(concept_id=ref))
-        info = {"id": ref, "name": concept.name, "definition": concept.definition}
-        # 값이 있는 것만 넣어서 프롬프트를 짧게 유지한다.
-        if concept.confusions:
-            info["confused_with"] = list(concept.confusions)
-        if concept.conditions:
-            info["conditions"] = list(concept.conditions)
-        if concept.exceptions:
-            info["exceptions"] = list(concept.exceptions)
-        lines.append(json.dumps(info, ensure_ascii=False))
+        for concept in by_id.get(ref) or [ConceptContext(concept_id=ref)]:
+            # 처음 넣는 id, name, definition은 문자열이지만 아래에서 조건과 예외는 목록으로 추가한다.
+            # 예를 들어 name은 "해령", confused_with는 ["해구"]이므로 두 종류의 값을 모두 허용한다.
+            info: dict[str, str | list[str]] = {
+                "id": ref,
+                "name": concept.name,
+                "definition": concept.definition,
+            }
+            if concept.document_id is not None:
+                info["document_id"] = concept.document_id
+            # 값이 있는 것만 넣어서 프롬프트를 짧게 유지한다.
+            if concept.confusions:
+                info["confused_with"] = list(concept.confusions)
+            if concept.conditions:
+                info["conditions"] = list(concept.conditions)
+            if concept.exceptions:
+                info["exceptions"] = list(concept.exceptions)
+            # 개념 하나를 JSON 한 줄로 만든다. ensure_ascii=False로 한글을 그대로 읽을 수 있게 한다.
+            lines.append(json.dumps(info, ensure_ascii=False))
     return "\n".join(lines)
 
 
 def _format_evidence(evidence: Sequence[EvidenceChunk]) -> str:
     # 위치 ID와 사람이 읽는 위치를 함께 보여 주고, 본문은 원문 그대로 넣는다.
     return "\n\n".join(
-        f'<원문 위치="{chunk.locator_id}" 쪽="{chunk.locator}">\n{chunk.content}\n</원문>' for chunk in evidence
+        f'<원문 자료="{chunk.document_id}" 위치="{chunk.locator_id}" 쪽="{chunk.locator}">\n{chunk.content}\n</원문>' for chunk in evidence
     )
 
 
