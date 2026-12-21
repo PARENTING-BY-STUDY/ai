@@ -1,6 +1,7 @@
 """AI-API-002 → 003 실DB 검증. RUN_CONCEPT_DB_TESTS=1일 때 일회용 Docker DB만 사용한다."""
 
 import asyncio
+import json
 import os
 import secrets
 import subprocess
@@ -11,6 +12,7 @@ from dataclasses import replace
 import pytest
 from neo4j import AsyncGraphDatabase
 from psycopg import AsyncConnection, OperationalError
+from psycopg.errors import LockNotAvailable
 
 from app.ontology.concept_graph import ConceptGraph, ConceptNode, ConceptRule, RuleKind
 from app.ontology.source_units import SourceUnit
@@ -18,6 +20,7 @@ from app.ontology.unit_candidates import analyze_units
 from app.repositories.chunk_repository import PostgresChunkRepository
 from app.repositories.concept_graph_repository import Neo4jConceptGraphRepository
 from app.repositories.learning_context_repository import DbLearningContextRepository
+from app.services.concept_service import ConceptExtractionError, ConceptExtractionService
 
 
 @contextmanager
@@ -166,7 +169,7 @@ async def _verify(pg, bolt, password):
 
         # 같은 자료를 동시에 저장해도 자료 노드 잠금 뒤에 이전 단원을 지우므로 중복이 생기지 않는다.
         # 결과는 두 시도 중 하나의 그래프 전체이며, 자료 노드의 sourceAttemptId와 단원 구성이 일치한다.
-        # 어느 시도가 남을지(이전 시도의 덮어쓰기 방지)는 별도 과제다. (AI-API-002)
+        # 여기서는 그래프 저장소만 검증한다. 처리 시도 검사는 아래 서비스 경로에서 확인한다.
         def attempt_graph(attempt, titles):
             parts = tuple(SourceUnit(f"unit-{i}", i, title, (str(7 + i),)) for i, title in enumerate(titles, 1))
             nodes = tuple(ConceptNode(f"{attempt}-{i}", f"{attempt}-{i}", "", (str(7 + i),)) for i in range(1, 3))
@@ -218,3 +221,93 @@ async def _verify(pg, bolt, password):
             RETURN collect(labels(n)[0] + ':' + coalesce(n.title, n.candidateKey)) AS nodes
         """)
         assert after_overwrite.records[0]["nodes"] == ["SourceUnit:전체"]
+
+        await _verify_processing_attempts(connection, chunks, graphs, driver)
+
+
+async def _verify_processing_attempts(connection, chunks, graphs, driver):
+    async with connection() as conn:
+        await conn.execute("""
+            CREATE TABLE tbl_source_processing_attempt (
+                source_attempt_id bigint PRIMARY KEY, source_id bigint, stage_code text, status_code text
+            );
+            INSERT INTO tbl_source_processing_attempt VALUES
+                (900, 50, 'CONCEPT_EXTRACTION', 'PROCESSING'),
+                (901, 50, 'CONCEPT_EXTRACTION', 'PENDING'),
+                (902, 50, 'CONCEPT_EXTRACTION', 'COMPLETED'),
+                (903, 51, 'CONCEPT_EXTRACTION', 'PROCESSING'),
+                (904, 50, 'INDEXING', 'PROCESSING');
+        """)
+
+    class Model:
+        async def generate(self, prompt):
+            return json.dumps({"concepts": [{"name": "새 개념", "definition": "정의", "chunk_ids": ["8"]}]})
+
+    # 별도 연결로 두 행을 각각 확인한다. 같은 시도만 잠그면 다른 시도의 최초 저장을 막지 못한다.
+    lock_queries = (
+        "SELECT 1 FROM tbl_source WHERE source_id=50 FOR NO KEY UPDATE NOWAIT",
+        "SELECT 1 FROM tbl_source_processing_attempt WHERE source_attempt_id=900 FOR NO KEY UPDATE NOWAIT",
+    )
+
+    class FailingWriter:
+        async def replace_document_graph(self, graph):
+            for query in lock_queries:
+                with pytest.raises(LockNotAvailable):
+                    async with connection() as conn:
+                        await conn.execute(query)
+            raise TimeoutError("그래프 저장 실패")
+
+    with pytest.raises(ConceptExtractionError) as failed:
+        await ConceptExtractionService(Model(), chunks, FailingWriter()).extract("50", "900")
+    assert isinstance(failed.value.__cause__, TimeoutError)
+    assert failed.value.status_code == 503
+    async with connection() as conn:
+        for query in lock_queries:
+            cursor = await conn.execute(query)
+            assert await cursor.fetchone() == (1,)
+
+    service = ConceptExtractionService(Model(), chunks, graphs)
+    # 이전 요청이 모델 응답을 기다리는 사이 Spring이 실패 처리하고 새 시도를 저장한다.
+    class SlowModel(Model):
+        async def generate(self, prompt):
+            async with connection() as conn:
+                await conn.execute("""
+                    UPDATE tbl_source_processing_attempt SET status_code='FAILED' WHERE source_attempt_id=900;
+                    INSERT INTO tbl_source_processing_attempt VALUES (905, 50, 'CONCEPT_EXTRACTION', 'PROCESSING');
+                """)
+            await service.extract("50", "905")
+            return await super().generate(prompt)
+
+    slow = ConceptExtractionService(SlowModel(), chunks, graphs)
+    for attempt in ("900", "901", "902", "903", "904", "999"):
+        with pytest.raises(ConceptExtractionError) as error:
+            await (slow if attempt == "900" else service).extract("50", attempt)
+        assert error.value.business_code == "INVALID_INPUT"
+    saved = await driver.execute_query("""
+        MATCH (d:Document {documentId:'50'})-[:HAS_CONCEPT]->(c)
+        RETURN d.sourceAttemptId AS attempt, c.key AS key
+    """)
+    assert [(r["attempt"], r["key"]) for r in saved.records] == [("905", "새 개념")]
+
+    # Neo4j에 아직 자료가 없는 상태에서 같은 시도의 두 요청이 동시에 저장을 시작한다.
+    async with connection() as conn:
+        await conn.execute("""
+            INSERT INTO tbl_source_locator VALUES (44, 51, 1, NULL, NULL, NULL, NULL);
+            INSERT INTO tbl_source_chunk VALUES (10, 44, '빛');
+        """)
+    barrier = asyncio.Barrier(2)
+
+    class ConcurrentModel:
+        async def generate(self, prompt):
+            await asyncio.wait_for(barrier.wait(), timeout=10)
+            return json.dumps({"concepts": [{"name": "빛", "definition": "정의", "chunk_ids": ["10"]}]})
+
+    concurrent = ConceptExtractionService(ConcurrentModel(), chunks, graphs)
+    await asyncio.gather(concurrent.extract("51", "903"), concurrent.extract("51", "903"))
+    state = await driver.execute_query("""
+        MATCH (d:Document {documentId:'51'})
+        OPTIONAL MATCH (d)-[:HAS_CONCEPT]->(c)
+        OPTIONAL MATCH (d)-[:HAS_SOURCE_UNIT]->(u)
+        RETURN count(DISTINCT d) AS documents, count(c) AS concepts, count(u) AS units
+    """)
+    assert state.records[0].data() == {"documents": 1, "concepts": 1, "units": 1}
