@@ -4,7 +4,7 @@
 2. 청크를 글자 수 기준으로 묶어 LLM 호출 (묶음마다 1번, 형식 오류면 재요청)
 3. 출력 검증·병합 (validators)
 4. 원 단원 구성과 분할·통합 후보 계산 (ontology/source_units.py, ontology/unit_candidates.py)
-5. Neo4j에 자료 단위로 교체 저장
+5. 개념 추출 시도가 처리 중일 때만 Neo4j에 자료 단위로 교체 저장
 6. 개념 수·관계 수 응답
 
 전체 재시도는 Spring이 DOC-009(실패 단계부터 최대 3회)로 관리한다.
@@ -152,7 +152,12 @@ class ConceptExtractionService:
 
         # ---------- 5) 저장 ----------
         try:
-            await self.graphs.replace_document_graph(graph)
+            async with self.chunks.processing_attempt(document_id, source_attempt_id) as active:
+                if not active:
+                    raise ConceptExtractionError(400, "INVALID_INPUT", "입력값을 확인해 주세요.")
+                await self.graphs.replace_document_graph(graph)
+        except ConceptExtractionError:
+            raise
         except Exception as error:
             logger.exception("개념 그래프 저장 실패 documentId=%s", document_id)
             raise ConceptExtractionError.unavailable() from error

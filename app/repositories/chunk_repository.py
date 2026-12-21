@@ -5,8 +5,8 @@ locator_id로 연결된 청크 본문(tbl_source_chunk)을 PostgreSQL에서 직�
 
 """
 
-from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -26,6 +26,10 @@ class SourceChunk:
 
 class ChunkRepository(Protocol):
     """서비스는 이 인터페이스에만 의존한다. 테스트에서는 메모리 구현으로 바꿔 끼운다."""
+
+    def processing_attempt(self, document_id: str, source_attempt_id: str) -> AbstractAsyncContextManager[bool]:
+        """그래프 저장 동안 해당 자료의 개념 추출 시도가 유효한지 확인하고 잠금을 유지한다."""
+        ...
 
     async def find_chunks(self, document_id: str) -> list[SourceChunk] | None:
         """자료의 청크를 원문 순서대로 돌려준다.
@@ -51,10 +55,33 @@ ORDER BY l.page_no, l.line_start, l.paragraph_no, l.locator_id, c.chunk_id
 """
 
 
+_LOCK_PROCESSING_ATTEMPT = """
+SELECT 1
+FROM public.tbl_source s
+JOIN public.tbl_source_processing_attempt a ON a.source_id = s.source_id
+WHERE s.source_id = %s AND a.source_attempt_id = %s
+  AND a.stage_code = 'CONCEPT_EXTRACTION' AND a.status_code = 'PROCESSING'
+FOR NO KEY UPDATE OF s, a
+"""
+
+
 class PostgresChunkRepository:
     def __init__(self, connection: Callable[[], AbstractAsyncContextManager[AsyncConnection]]):
         # Callable[[], ...]는 인수 없이 호출하는 함수다. 저장소는 필요할 때 이 함수로 연결을 빌린다.
         self._connection = connection
+
+    @asynccontextmanager
+    async def processing_attempt(self, document_id: str, source_attempt_id: str) -> AsyncIterator[bool]:
+        # 헤더는 attempt_no가 아닌 source_attempt_id다. 최신 시도 판정은 Spring이 상태로 관리한다.
+        if (not source_attempt_id.isascii() or not source_attempt_id.isdecimal()
+                or len(source_attempt_id) > 19 or int(source_attempt_id) > 2**63 - 1):
+            yield False
+            return
+        # 최초 저장도 직렬화하고, 검사 직후 Spring이 시도를 FAILED로 바꾸는 경합을 막는다.
+        # LLM 호출은 이미 끝난 상태이며 Neo4j 커밋 또는 롤백 직후 두 행의 잠금을 해제한다.
+        async with self._connection() as connection, connection.transaction():
+            cursor = await connection.execute(_LOCK_PROCESSING_ATTEMPT, (int(document_id), int(source_attempt_id)))
+            yield await cursor.fetchone() is not None
 
     async def find_chunks(self, document_id: str) -> list[SourceChunk] | None:
         # Spring은 자료 번호를 문자열로 보내고 PostgreSQL은 BIGINT로 비교한다.
@@ -89,6 +116,11 @@ class InMemoryChunkRepository:
     def __init__(self, documents: dict[str, list[SourceChunk]] | None = None):
         # documents: { documentId: [청크, ...] }
         self._documents = dict(documents or {})
+
+    @asynccontextmanager
+    async def processing_attempt(self, document_id: str, source_attempt_id: str) -> AsyncIterator[bool]:
+        # 메모리 테스트에는 Spring 시도 테이블이 없다. 상태 전환은 실제 DB 통합 테스트로 검증한다.
+        yield document_id in self._documents
 
     async def find_chunks(self, document_id: str) -> list[SourceChunk] | None:
         chunks = self._documents.get(document_id)

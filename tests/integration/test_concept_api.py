@@ -138,6 +138,7 @@ def db_path(api, monkeypatch):
     # async with pool.connection() as conn에서 conn에 들어가는 값이 __aenter__의 반환값이다.
     # 같은 방식으로 Neo4j 세션도 준비해 실제 DB에 접속하지 않고 호출 내용을 검사한다.
     conn = pool.connection.return_value.__aenter__.return_value
+    conn.transaction = MagicMock()
     session = driver.session.return_value.__aenter__.return_value
     tx = AsyncMock()
 
@@ -148,6 +149,7 @@ def db_path(api, monkeypatch):
 
     session.execute_write = AsyncMock(side_effect=write)
     cursor = MagicMock()
+    cursor.fetchone = AsyncMock(return_value=(1,))
     # 조회 행은 (청크 ID, 본문, 원문 위치 제목)이다. PDF는 제목이 없어 None이다.
     cursor.fetchall = AsyncMock(return_value=[(1, "광합성은 엽록체에서 일어난다.", None)])
     conn.execute = AsyncMock(return_value=cursor)
