@@ -24,6 +24,16 @@ class ConceptGraphRepository(Protocol):
         ...
 
 
+# 1단계 이어서. 이전 원 단원과 분할·통합 후보를 지운다. 후보의 TARGETS·COVERS 연결도 함께 지워진다. (AI-API-002)
+# 반드시 1단계(_RESET_DOCUMENT)의 SET으로 자료 노드 쓰기 잠금을 잡은 뒤에 실행한다.
+# 잠금 전에 지우면 같은 자료를 동시에 저장할 때 먼저 끝난 트랜잭션이 만든 단원을 보지 못하고
+# 그 위에 다시 만들어 단원·후보·TARGETS가 중복된다(실제 Neo4j에서 단원 2개 → 4개 재현).
+_RESET_UNITS = """
+MATCH (d:Document {documentId: $document})-[:HAS_SOURCE_UNIT|HAS_UNIT_CANDIDATE]->(n)
+WHERE n.documentId = $document
+DETACH DELETE n
+"""
+
 # 1단계. 이번 자료의 이전 추출 결과를 정리한다. (AI-API-002)
 # Cypher에서 (d:Document)는 자료 노드, (d)-[:HAS_CONCEPT]->(c)는 자료에서 개념으로 가는 연결이다.
 # MERGE는 같은 documentId의 자료를 찾고 없으면 만든다. SET으로 이번 처리 시도 번호를 기록한다.
@@ -64,6 +74,41 @@ MERGE (c)-[:EVIDENCED_BY]->(ch)
 """
 
 
+# 5단계. 원 단원을 원문 순서대로 만든다. conceptKeys는 이 단원에 배정한 개념의 학습 순서다.
+_WRITE_UNITS = """
+MATCH (d:Document {documentId: $document})
+UNWIND $rows AS row
+CREATE (d)-[:HAS_SOURCE_UNIT]->(:SourceUnit {documentId: $document, unitKey: row.key, order: row.order,
+    title: row.title, titleMissing: row.titleMissing, duplicateTitle: row.duplicateTitle,
+    boundaryUncertain: row.boundaryUncertain, chunkIds: row.chunks, conceptKeys: row.concepts})
+"""
+
+# 6단계. 분할·통합 후보를 만든다. 후보 1개가 제안 소주제 1개다.
+_WRITE_CANDIDATES = """
+MATCH (d:Document {documentId: $document})
+UNWIND $rows AS row
+CREATE (d)-[:HAS_UNIT_CANDIDATE]->(:UnitCandidate {documentId: $document, candidateKey: row.key,
+    kind: row.kind, order: row.order, part: row.part, partCount: row.partCount,
+    reasonCode: row.reasonCode, reason: row.reason, chunkIds: row.chunks})
+"""
+
+# 후보와 대상 원 단원을 잇는다. 같은 트랜잭션에서 이전 노드를 지웠으므로 자료 번호와 키로 하나만 찾는다.
+_WRITE_TARGETS = """
+UNWIND $rows AS row
+MATCH (u:UnitCandidate {documentId: $document, candidateKey: row.candidate})
+MATCH (s:SourceUnit {documentId: $document, unitKey: row.unit})
+CREATE (u)-[:TARGETS]->(s)
+"""
+
+# 후보가 덮는 개념을 학습 순서(order)와 함께 잇는다.
+_WRITE_COVERS = """
+UNWIND $rows AS row
+MATCH (u:UnitCandidate {documentId: $document, candidateKey: row.candidate})
+MATCH (c:Concept {documentId: $document, key: row.concept})
+CREATE (u)-[:COVERS {order: row.order}]->(c)
+"""
+
+
 class Neo4jConceptGraphRepository:
     def __init__(self, session: Callable[[], AbstractAsyncContextManager[AsyncSession]]):
         self._session = session
@@ -80,7 +125,9 @@ class Neo4jConceptGraphRepository:
         # graph에는 서비스가 검증한 개념, 관계, 조건·예외가 들어 있다.
         # tx.run의 document=... 값은 쿼리 안의 $document에, rows=... 값은 $rows에 대응한다.
         document = graph.document_id
+        # 자료 노드 잠금(1단계의 SET)을 먼저 잡아 같은 자료의 동시 저장을 순서대로 처리한다. (AI-API-002)
         await tx.run(_RESET_DOCUMENT, document=document, attempt=graph.source_attempt_id)
+        await tx.run(_RESET_UNITS, document=document)
         await tx.run(_WRITE_CONCEPTS, document=document, rows=[
             {"key": c.key, "name": c.name, "definition": c.definition, "chunks": list(c.chunk_ids)}
             for c in graph.concepts
@@ -116,6 +163,33 @@ class Neo4jConceptGraphRepository:
                     MATCH (c:Concept {{documentId: $document, key: row.concept}})
                     CREATE (c)-[:{kind.neo4j_type}]->(:Rule {{kind: $kind, text: row.text, chunkIds: row.chunks}})
                 """, document=document, kind=kind.value, rows=rules)
+        await Neo4jConceptGraphRepository._write_units(tx, graph)
+
+    @staticmethod
+    async def _write_units(tx: AsyncManagedTransaction, graph: ConceptGraph) -> None:
+        # 원 단원과 후보는 개념을 만든 뒤에 써야 COVERS 연결이 새 개념을 찾는다. (AI-API-002)
+        document = graph.document_id
+        if graph.source_units:
+            await tx.run(_WRITE_UNITS, document=document, rows=[
+                {"key": u.key, "order": u.order, "title": u.title, "titleMissing": u.title_missing,
+                 "duplicateTitle": u.duplicate_title, "boundaryUncertain": u.boundary_uncertain,
+                 "chunks": list(u.chunk_ids), "concepts": list(u.concept_keys)}
+                for u in graph.source_units
+            ])
+        if not graph.unit_candidates:
+            return
+        await tx.run(_WRITE_CANDIDATES, document=document, rows=[
+            {"key": c.key, "kind": c.kind.value, "order": c.order, "part": c.part, "partCount": c.part_count,
+             "reasonCode": c.reason_code.value, "reason": c.reason, "chunks": list(c.chunk_ids)}
+            for c in graph.unit_candidates
+        ])
+        await tx.run(_WRITE_TARGETS, document=document, rows=[
+            {"candidate": c.key, "unit": unit} for c in graph.unit_candidates for unit in c.unit_keys
+        ])
+        await tx.run(_WRITE_COVERS, document=document, rows=[
+            {"candidate": c.key, "concept": concept, "order": order}
+            for c in graph.unit_candidates for order, concept in enumerate(c.concept_keys, start=1)
+        ])
 
 
 class InMemoryConceptGraphRepository:

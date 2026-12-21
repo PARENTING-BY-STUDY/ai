@@ -198,9 +198,15 @@ def test_concept_extraction_to_learning(db_path):
     response = api.post(URL, json={"documentId": "50"}, headers=HEADERS)
     assert response.status_code == 200
     session.execute_write.assert_awaited_once()
-    # 이 예제는 관계 한 종류와 조건 한 종류가 있어 총 네 번 호출된다. 각 호출의 실제 인수를 꺼낸다.
-    reset, nodes, links, rules = tx.run.await_args_list
+    # 이 예제는 개념 정리(자료 잠금), 단원 정리, 개념, 관계 한 종류, 조건 한 종류, 원 단원 순으로 여섯 번 호출된다.
+    # 청크가 하나뿐이라 원 단원도 하나이고 개념이 2개라서 분할·통합 후보는 없다. 각 호출의 실제 인수를 꺼낸다.
+    reset, reset_units, nodes, links, rules, units = tx.run.await_args_list
+    assert reset_units.kwargs == {"document": "50"}
     assert reset.kwargs == {"document": "50", "attempt": "101"}
+    assert units.kwargs["rows"] == [{
+        "key": "unit-1", "order": 1, "title": "제목 없음 1", "titleMissing": True, "duplicateTitle": False,
+        "boundaryUncertain": True, "chunks": ["1"], "concepts": ["엽록체", "광합성"],
+    }]  # 엽록체가 광합성의 선행 개념이라 원문 순서보다 앞에 온다.
     assert all(call.kwargs["document"] == "50" for call in tx.run.await_args_list)
     assert "PREREQUISITE_OF" in links.args[0]
     assert "HAS_CONDITION" in rules.args[0]

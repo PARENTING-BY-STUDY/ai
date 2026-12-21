@@ -1,19 +1,23 @@
 """AI-API-002 · 개념 및 관계 추출 처리 순서
 
-1. 청크 조회 (PostgreSQL, 지금은 메모리 구현)
+1. PostgreSQL에서 원문 청크와 제목 조회
 2. 청크를 글자 수 기준으로 묶어 LLM 호출 (묶음마다 1번, 형식 오류면 재요청)
 3. 출력 검증·병합 (validators)
-4. Neo4j에 자료 단위로 교체 저장 (지금은 메모리 구현)
-5. 개념 수·관계 수 응답
+4. 원 단원 구성과 분할·통합 후보 계산 (ontology/source_units.py, ontology/unit_candidates.py)
+5. Neo4j에 자료 단위로 교체 저장
+6. 개념 수·관계 수 응답
 
 전체 재시도는 Spring이 DOC-009(실패 단계부터 최대 3회)로 관리한다.
 여기서는 LLM이 형식만 틀린 경우에 한해 짧게 다시 묻는다.
 """
 
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Protocol
 
 from app.core.logging import logger
+from app.ontology.source_units import build_source_units
+from app.ontology.unit_candidates import analyze_units
 from app.prompts.concept.extraction import (
     PROMPT_VERSION,
     RETRY_SUFFIX,
@@ -126,6 +130,8 @@ class ConceptExtractionService:
             batch_ids = {chunk.chunk_id for chunk in batch}
             for item in (*output.concepts, *output.relations, *output.rules):
                 item.chunk_ids = [key for key in item.chunk_ids if key in batch_ids]
+            # 단원 경계도 같은 기준이다. 읽지 않은 청크에서 단원이 시작한다고 표시할 수 없다.
+            output.sections = [s for s in output.sections if s.start_chunk_id.strip() in batch_ids]
             outputs.append(output)
             names = [concept.name for concept in output.concepts if concept.chunk_ids]
             recent_names = list(dict.fromkeys(recent_names + names))[-MAX_CONTEXT_CONCEPTS:]
@@ -138,23 +144,32 @@ class ConceptExtractionService:
             # 원문은 있지만 근거 있는 개념을 하나도 못 뽑았다 → 명세의 422
             raise ConceptExtractionError.unprocessable()
 
-        # ---------- 4) 저장 ----------
+        # ---------- 4) 원 단원과 분할·통합 후보 ----------
+        # 후보는 제안이다. 소주제 구성과 순서는 Spring이 확정한다. (DOC-API-013)
+        units = build_source_units(chunks, [s for output in outputs for s in output.sections])
+        analysis = analyze_units(units, result.graph.concepts, result.graph.relations)
+        graph = replace(result.graph, source_units=analysis.units, unit_candidates=analysis.candidates)
+
+        # ---------- 5) 저장 ----------
         try:
-            await self.graphs.replace_document_graph(result.graph)
+            await self.graphs.replace_document_graph(graph)
         except Exception as error:
             logger.exception("개념 그래프 저장 실패 documentId=%s", document_id)
             raise ConceptExtractionError.unavailable() from error
 
         # 사용자 원문·개념 이름은 남기지 않고 개수만 기록한다.
         logger.info(
-            "개념 추출 완료 documentId=%s attempt=%s prompt=%s concepts=%d relations=%d rules=%d dropped=%d",
-            document_id, source_attempt_id, PROMPT_VERSION, result.graph.concept_count,
-            result.graph.relation_count, len(result.graph.rules), result.dropped,
+            "개념 추출 완료 documentId=%s attempt=%s prompt=%s concepts=%d relations=%d rules=%d "
+            "units=%d candidates=%d dropped=%d",
+            document_id, source_attempt_id, PROMPT_VERSION, graph.concept_count,
+            graph.relation_count, len(graph.rules), len(graph.source_units),
+            len(graph.unit_candidates), result.dropped,
         )
+        # 응답 형식은 명세 그대로 유지한다. 단원과 후보는 Neo4j에서 조회한다.
         return ConceptExtractionResponse(
             document_id=document_id,
-            concept_count=result.graph.concept_count,
-            relation_count=result.graph.relation_count,
+            concept_count=graph.concept_count,
+            relation_count=graph.relation_count,
         )
 
     async def _extract_batch(self, batch: list[SourceChunk], previous_names: list[str]) -> LlmExtractionOutput:
