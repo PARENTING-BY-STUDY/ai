@@ -170,19 +170,42 @@ def test_missing_source_or_chunks_skips_model_and_graph(db_path, rows, status):
     session.execute_write.assert_not_awaited()
 
 
-@pytest.mark.parametrize("failure", ["read", "write"])
+@pytest.mark.parametrize("attempt", ["101", "bad", "9223372036854775808"])
+def test_invalid_or_inactive_attempt_never_writes(db_path, attempt):
+    api, conn, session, _, _ = db_path
+    conn.execute.return_value.fetchone.return_value = None
+    headers = {**HEADERS, "X-Source-Attempt-Id": attempt}
+    response = api.post(URL, json={"documentId": "50"}, headers=headers)
+    assert response.status_code == 400 and _error(response) == "INVALID_INPUT"
+    session.execute_write.assert_not_awaited()
+
+
+def test_one_concept_is_saved_without_forcing_a_candidate(db_path):
+    api, conn, session, tx, llm = db_path
+    llm.generate.return_value = json.dumps({"concepts": json.loads(LLM_OUTPUT)["concepts"][:1]})
+    response = api.post(URL, json={"documentId": "50"}, headers=HEADERS)
+    assert response.status_code == 200 and response.json()["conceptCount"] == 1
+    assert conn.execute.await_args.args[1] == (50, 101)
+    session.execute_write.assert_awaited_once()
+    assert not any("CREATE (d)-[:HAS_UNIT_CANDIDATE]" in call.args[0] for call in tx.run.await_args_list)
+
+
+@pytest.mark.parametrize("failure", ["read", "guard", "write"])
 def test_database_failure_returns_503(db_path, failure):
     api, conn, session, tx, llm = db_path
     if failure == "read":
         conn.execute.side_effect = TimeoutError()
+    elif failure == "guard":
+        conn.execute.return_value.fetchone.side_effect = TimeoutError()
     else:
-        # 첫 쿼리(기존 결과 정리)는 성공하고 두 번째 쿼리(새 개념 저장)에서 실패하는 상황이다.
+        # 기존 개념 정리 후 단원 정리 쿼리에서 실패하는 상황이다.
         tx.run.side_effect = [None, TimeoutError()]
     response = api.post(URL, json={"documentId": "50"}, headers=HEADERS)
     assert response.status_code == 503
     assert _error(response) == "AI_SERVICE_UNAVAILABLE"
     if failure == "read":
         llm.generate.assert_not_awaited()
+    if failure != "write":
         session.execute_write.assert_not_awaited()
     else:
         session.execute_write.assert_awaited_once()
