@@ -15,14 +15,29 @@ Neo4j에 저장할 그래프 모양(실제 Neo4j 저장소 구현 시 기준):
     (:Concept)-[:HAS_CONDITION]->(:Rule {kind, text, chunkIds})   적용 조건
     (:Concept)-[:HAS_EXCEPTION]->(:Rule {kind, text, chunkIds})   예외
 
+원 단원과 분할·통합 후보(제안 단계, Spring이 최종 확정 · DOC-API-013):
+
+    (:Document)-[:HAS_SOURCE_UNIT]->(:SourceUnit {documentId, unitKey, order, title, titleMissing,
+                                                  duplicateTitle, boundaryUncertain, chunkIds, conceptKeys})
+    (:Document)-[:HAS_UNIT_CANDIDATE]->(:UnitCandidate {documentId, candidateKey, kind, order, part,
+                                                        partCount, reasonCode, reason, chunkIds})
+    (:UnitCandidate)-[:TARGETS]->(:SourceUnit)              SPLIT은 1개, MERGE는 2개 이상
+    (:UnitCandidate)-[:COVERS {order}]->(:Concept)           제안 소주제가 덮는 개념과 학습 순서
+
 개념은 공통 자료(documentId) 단위로 구분한다. 서로 다른 자료에 같은 이름의 개념이 있어도
 노드를 합치지 않는다. 자료별 허용 범위(Spring이 허용한 자료 ID)로 그래프 탐색을 제한하기 위해서다.
 """
 
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import StrEnum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    # 원 단원·후보 모듈이 이 모듈의 concept_key와 개념 모델을 쓰므로 실행 시 순환 import를 피한다.
+    from app.ontology.source_units import SourceUnit
+    from app.ontology.unit_candidates import UnitCandidate
 
 
 class RelationType(StrEnum):
@@ -117,8 +132,9 @@ class ConceptGraph:
     concepts: tuple[ConceptNode, ...] = ()
     relations: tuple[ConceptRelation, ...] = ()
     rules: tuple[ConceptRule, ...] = ()
-    # 명세의 "단원 분할·통합 후보"는 다음 단계에서 추가한다. 지금은 자리만 둔다.
-    unit_candidates: tuple = field(default=())
+    # 원 단원과 분할·통합 후보. 응답의 개수에는 넣지 않고 Neo4j에만 저장한다. (AI-API-002, DOC-API-013)
+    source_units: "tuple[SourceUnit, ...]" = ()
+    unit_candidates: "tuple[UnitCandidate, ...]" = ()
 
     @property
     def concept_count(self) -> int:

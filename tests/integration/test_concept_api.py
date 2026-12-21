@@ -138,6 +138,7 @@ def db_path(api, monkeypatch):
     # async with pool.connection() as conn에서 conn에 들어가는 값이 __aenter__의 반환값이다.
     # 같은 방식으로 Neo4j 세션도 준비해 실제 DB에 접속하지 않고 호출 내용을 검사한다.
     conn = pool.connection.return_value.__aenter__.return_value
+    conn.transaction = MagicMock()
     session = driver.session.return_value.__aenter__.return_value
     tx = AsyncMock()
 
@@ -148,14 +149,16 @@ def db_path(api, monkeypatch):
 
     session.execute_write = AsyncMock(side_effect=write)
     cursor = MagicMock()
-    cursor.fetchall = AsyncMock(return_value=[(1, "광합성은 엽록체에서 일어난다.")])
+    cursor.fetchone = AsyncMock(return_value=(1,))
+    # 조회 행은 (청크 ID, 본문, 원문 위치 제목)이다. PDF는 제목이 없어 None이다.
+    cursor.fetchall = AsyncMock(return_value=[(1, "광합성은 엽록체에서 일어난다.", None)])
     conn.execute = AsyncMock(return_value=cursor)
     llm.generate.return_value = LLM_OUTPUT
     return api, conn, session, tx, llm
 
 
 # 같은 테스트를 자료 없음, 청크 없음, 공백뿐인 청크 순으로 세 번 실행한다.
-@pytest.mark.parametrize(("rows", "status"), [([], 404), ([(None, None)], 422), ([(1, " ")], 422)])
+@pytest.mark.parametrize(("rows", "status"), [([], 404), ([(None, None, None)], 422), ([(1, " ", None)], 422)])
 def test_missing_source_or_chunks_skips_model_and_graph(db_path, rows, status):
     api, conn, session, _, llm = db_path
     conn.execute.return_value.fetchall.return_value = rows
@@ -167,19 +170,42 @@ def test_missing_source_or_chunks_skips_model_and_graph(db_path, rows, status):
     session.execute_write.assert_not_awaited()
 
 
-@pytest.mark.parametrize("failure", ["read", "write"])
+@pytest.mark.parametrize("attempt", ["101", "bad", "9223372036854775808"])
+def test_invalid_or_inactive_attempt_never_writes(db_path, attempt):
+    api, conn, session, _, _ = db_path
+    conn.execute.return_value.fetchone.return_value = None
+    headers = {**HEADERS, "X-Source-Attempt-Id": attempt}
+    response = api.post(URL, json={"documentId": "50"}, headers=headers)
+    assert response.status_code == 400 and _error(response) == "INVALID_INPUT"
+    session.execute_write.assert_not_awaited()
+
+
+def test_one_concept_is_saved_without_forcing_a_candidate(db_path):
+    api, conn, session, tx, llm = db_path
+    llm.generate.return_value = json.dumps({"concepts": json.loads(LLM_OUTPUT)["concepts"][:1]})
+    response = api.post(URL, json={"documentId": "50"}, headers=HEADERS)
+    assert response.status_code == 200 and response.json()["conceptCount"] == 1
+    assert conn.execute.await_args.args[1] == (50, 101)
+    session.execute_write.assert_awaited_once()
+    assert not any("CREATE (d)-[:HAS_UNIT_CANDIDATE]" in call.args[0] for call in tx.run.await_args_list)
+
+
+@pytest.mark.parametrize("failure", ["read", "guard", "write"])
 def test_database_failure_returns_503(db_path, failure):
     api, conn, session, tx, llm = db_path
     if failure == "read":
         conn.execute.side_effect = TimeoutError()
+    elif failure == "guard":
+        conn.execute.return_value.fetchone.side_effect = TimeoutError()
     else:
-        # 첫 쿼리(기존 결과 정리)는 성공하고 두 번째 쿼리(새 개념 저장)에서 실패하는 상황이다.
+        # 기존 개념 정리 후 단원 정리 쿼리에서 실패하는 상황이다.
         tx.run.side_effect = [None, TimeoutError()]
     response = api.post(URL, json={"documentId": "50"}, headers=HEADERS)
     assert response.status_code == 503
     assert _error(response) == "AI_SERVICE_UNAVAILABLE"
     if failure == "read":
         llm.generate.assert_not_awaited()
+    if failure != "write":
         session.execute_write.assert_not_awaited()
     else:
         session.execute_write.assert_awaited_once()
@@ -197,9 +223,15 @@ def test_concept_extraction_to_learning(db_path):
     response = api.post(URL, json={"documentId": "50"}, headers=HEADERS)
     assert response.status_code == 200
     session.execute_write.assert_awaited_once()
-    # 이 예제는 관계 한 종류와 조건 한 종류가 있어 총 네 번 호출된다. 각 호출의 실제 인수를 꺼낸다.
-    reset, nodes, links, rules = tx.run.await_args_list
+    # 이 예제는 개념 정리(자료 잠금), 단원 정리, 개념, 관계 한 종류, 조건 한 종류, 원 단원 순으로 여섯 번 호출된다.
+    # 청크가 하나뿐이라 원 단원도 하나이고 개념이 2개라서 분할·통합 후보는 없다. 각 호출의 실제 인수를 꺼낸다.
+    reset, reset_units, nodes, links, rules, units = tx.run.await_args_list
+    assert reset_units.kwargs == {"document": "50"}
     assert reset.kwargs == {"document": "50", "attempt": "101"}
+    assert units.kwargs["rows"] == [{
+        "key": "unit-1", "order": 1, "title": "제목 없음 1", "titleMissing": True, "duplicateTitle": False,
+        "boundaryUncertain": True, "chunks": ["1"], "concepts": ["엽록체", "광합성"],
+    }]  # 엽록체가 광합성의 선행 개념이라 원문 순서보다 앞에 온다.
     assert all(call.kwargs["document"] == "50" for call in tx.run.await_args_list)
     assert "PREREQUISITE_OF" in links.args[0]
     assert "HAS_CONDITION" in rules.args[0]

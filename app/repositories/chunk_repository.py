@@ -5,8 +5,8 @@ locator_id로 연결된 청크 본문(tbl_source_chunk)을 PostgreSQL에서 직�
 
 """
 
-from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -19,10 +19,17 @@ class SourceChunk:
 
     chunk_id: str  # tbl_source_chunk의 ID. LLM 출력의 근거(chunk_ids)와 이 값을 대조한다.
     content: str  # 청크 본문(사용자 자료 원문). 로그에 남기지 않는다.
+    # 원문 위치의 제목(tbl_source_locator.heading). 원 단원 경계를 정할 때 쓴다.
+    # PDF는 제목 칸을 채우지 않으므로 None이다. 이때는 모델이 표시한 단원 경계를 쓴다.
+    heading: str | None = None
 
 
 class ChunkRepository(Protocol):
     """서비스는 이 인터페이스에만 의존한다. 테스트에서는 메모리 구현으로 바꿔 끼운다."""
+
+    def processing_attempt(self, document_id: str, source_attempt_id: str) -> AbstractAsyncContextManager[bool]:
+        """그래프 저장 동안 해당 자료의 개념 추출 시도가 유효한지 확인하고 잠금을 유지한다."""
+        ...
 
     async def find_chunks(self, document_id: str) -> list[SourceChunk] | None:
         """자료의 청크를 원문 순서대로 돌려준다.
@@ -39,7 +46,7 @@ class ChunkRepository(Protocol):
 # LEFT JOIN은 연결된 위치나 청크가 없어도 자료 행을 남긴다. 아래의 404/422 구분에 필요하다.
 # 같은 위치에 청크가 여러 개면 마지막 정렬 기준인 chunk_id로 읽는 순서를 일정하게 유지한다.
 _SOURCE_CHUNKS = """
-SELECT c.chunk_id, c.chunk_text
+SELECT c.chunk_id, c.chunk_text, l.heading
 FROM public.tbl_source AS s
 LEFT JOIN public.tbl_source_locator AS l ON l.source_id = s.source_id
 LEFT JOIN public.tbl_source_chunk AS c ON c.locator_id = l.locator_id
@@ -48,10 +55,33 @@ ORDER BY l.page_no, l.line_start, l.paragraph_no, l.locator_id, c.chunk_id
 """
 
 
+_LOCK_PROCESSING_ATTEMPT = """
+SELECT 1
+FROM public.tbl_source s
+JOIN public.tbl_source_processing_attempt a ON a.source_id = s.source_id
+WHERE s.source_id = %s AND a.source_attempt_id = %s
+  AND a.stage_code = 'CONCEPT_EXTRACTION' AND a.status_code = 'PROCESSING'
+FOR NO KEY UPDATE OF s, a
+"""
+
+
 class PostgresChunkRepository:
     def __init__(self, connection: Callable[[], AbstractAsyncContextManager[AsyncConnection]]):
         # Callable[[], ...]는 인수 없이 호출하는 함수다. 저장소는 필요할 때 이 함수로 연결을 빌린다.
         self._connection = connection
+
+    @asynccontextmanager
+    async def processing_attempt(self, document_id: str, source_attempt_id: str) -> AsyncIterator[bool]:
+        # 헤더는 attempt_no가 아닌 source_attempt_id다. 최신 시도 판정은 Spring이 상태로 관리한다.
+        if (not source_attempt_id.isascii() or not source_attempt_id.isdecimal()
+                or len(source_attempt_id) > 19 or int(source_attempt_id) > 2**63 - 1):
+            yield False
+            return
+        # 최초 저장도 직렬화하고, 검사 직후 Spring이 시도를 FAILED로 바꾸는 경합을 막는다.
+        # LLM 호출은 이미 끝난 상태이며 Neo4j 커밋 또는 롤백 직후 두 행의 잠금을 해제한다.
+        async with self._connection() as connection, connection.transaction():
+            cursor = await connection.execute(_LOCK_PROCESSING_ATTEMPT, (int(document_id), int(source_attempt_id)))
+            yield await cursor.fetchone() is not None
 
     async def find_chunks(self, document_id: str) -> list[SourceChunk] | None:
         # Spring은 자료 번호를 문자열로 보내고 PostgreSQL은 BIGINT로 비교한다.
@@ -73,7 +103,11 @@ class PostgresChunkRepository:
         if not rows:
             return None
         # 실제 청크 번호는 문자열로 맞춰 모델이 반환한 chunk_ids와 비교한다. (AI-API-002)
-        return [SourceChunk(str(key), content) for key, content in rows if key is not None]
+        return [
+            SourceChunk(str(key), content, heading)
+            for key, content, heading in rows
+            if key is not None
+        ]
 
 
 class InMemoryChunkRepository:
@@ -82,6 +116,11 @@ class InMemoryChunkRepository:
     def __init__(self, documents: dict[str, list[SourceChunk]] | None = None):
         # documents: { documentId: [청크, ...] }
         self._documents = dict(documents or {})
+
+    @asynccontextmanager
+    async def processing_attempt(self, document_id: str, source_attempt_id: str) -> AsyncIterator[bool]:
+        # 메모리 테스트에는 Spring 시도 테이블이 없다. 상태 전환은 실제 DB 통합 테스트로 검증한다.
+        yield document_id in self._documents
 
     async def find_chunks(self, document_id: str) -> list[SourceChunk] | None:
         chunks = self._documents.get(document_id)

@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from app.repositories.chunk_repository import SourceChunk
 
 # 프롬프트 버전. 프롬프트를 바꾸면 올려서, 저장된 결과가 어느 버전으로 만들어졌는지 추적한다.
-PROMPT_VERSION = "concept-extraction-v2"
+PROMPT_VERSION = "concept-extraction-v3"
 
 # str.format()을 쓰면 JSON 예시의 중괄호와 충돌하므로 문자열을 이어 붙여 만든다.
 _INSTRUCTIONS = """\
@@ -36,6 +36,12 @@ _INSTRUCTIONS = """\
    - EXCEPTION: 일반 규칙이 적용되지 않는 예외
    - text: 조건 또는 예외를 한 문장으로
    - chunk_ids: 근거 청크 ID 목록
+4. sections: 현재 청크들에서 새 단원·장·절 제목이 시작되는 위치
+   - title: 자료에 쓰인 제목 그대로 (번호 포함, 예: "2. 광합성의 과정")
+   - start_chunk_id: 그 제목이 들어 있는 청크 ID (반드시 아래 자료에 있는 ID만)
+   - 제목이 실제로 보이는 청크만 표시한다. 앞 묶음에서 이어지는 내용이면 표시하지 않는다.
+   - 쪽마다 반복되는 머리글·바닥글, 본문 속 강조 문구는 제목으로 보지 않는다.
+   - 제목이 보이지 않으면 빈 배열로 둔다.
 
 [규칙]
 - 사소한 단어나 예시 속 고유명사는 개념으로 뽑지 않는다.
@@ -57,6 +63,9 @@ _INSTRUCTIONS = """\
   ],
   "rules": [
     {"concept": "광합성", "kind": "CONDITION", "text": "빛이 있어야 일어난다.", "chunk_ids": ["102"]}
+  ],
+  "sections": [
+    {"title": "1. 광합성", "start_chunk_id": "101"}
   ]
 }
 """

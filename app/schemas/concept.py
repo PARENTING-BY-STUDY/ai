@@ -91,9 +91,27 @@ class LlmRule(_LlmModel):
     chunk_ids: ChunkIds = Field(default_factory=list)
 
 
+def _to_str(value):
+    # 숫자 ID(101)나 null이 와도 형식 오류로 만들지 않는다. 빈 값은 원 단원을 만들 때 버린다.
+    return "" if value is None else str(value)
+
+
+class LlmSection(_LlmModel):
+    """모델이 표시한 원 단원 시작 위치. 제목이 보이는 청크 ID와 제목 문구다."""
+
+    title: Annotated[str, BeforeValidator(_to_str)] = ""
+    start_chunk_id: Annotated[str, BeforeValidator(_to_str)] = ""
+
+
+def _sections_or_empty(value):
+    # 단원 경계는 보조 정보다. 모양이 틀려도 개념 추출 전체를 다시 요청하지 않도록 목록 안의 객체만 남긴다.
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
 class LlmExtractionOutput(_LlmModel):
     """LLM이 한 번의 호출(청크 묶음 1개)에 돌려주는 JSON 전체."""
 
     concepts: list[LlmConcept] = Field(default_factory=list)
     relations: list[LlmRelation] = Field(default_factory=list)
     rules: list[LlmRule] = Field(default_factory=list)
+    sections: Annotated[list[LlmSection], BeforeValidator(_sections_or_empty)] = Field(default_factory=list)
