@@ -9,6 +9,7 @@ import re
 
 import pytest
 
+from app.prompts.learning.generation import _format_concepts
 from app.repositories.learning_context_repository import (
     ConceptContext,
     EvidenceChunk,
@@ -113,6 +114,21 @@ def regen(*items) -> str:
 
 def run(service, request=REQUEST):
     return asyncio.run(service.generate(request, "101"))
+
+
+def test_same_concept_preserves_each_allowed_document_and_missing_refs():
+    repository = InMemoryLearningContextRepository(concepts=[
+        ConceptContext("same", definition="기본", document_id="50"),
+        ConceptContext("same", definition="심화", conditions=("조건",), document_id="51"),
+        ConceptContext("same", definition="제외", document_id="99"),
+    ])
+    refs = ["same", "missing"]
+    concepts = asyncio.run(repository.find_concepts(["50", "51"], refs))
+    lines = [json.loads(line) for line in _format_concepts(concepts, refs).splitlines()]
+    assert [(row["document_id"], row["definition"]) for row in lines[:-1]] == [("50", "기본"), ("51", "심화")]
+    assert lines[1]["conditions"] == ["조건"]
+    assert lines[-1] == {"id": "missing", "name": "", "definition": ""}
+    assert asyncio.run(repository.find_concepts([], refs)) == []
 
 
 def test_happy_path_returns_spec_shape():
