@@ -143,6 +143,21 @@ def test_batches_and_merges_across_llm_calls():
     assert concept.chunk_ids == ("101", "102")
 
 
+def test_cross_batch_relation_uses_previous_name_and_current_evidence():
+    first = {"concepts": [{"name": "해령", "chunk_ids": ["101"]}, {"name": "무근거", "chunk_ids": ["102"]}]}
+    second = {
+        "concepts": [{"name": "해구", "chunk_ids": ["102"]}],
+        "relations": [{"type": "CONFUSION", "source": "해령", "target": "해구", "chunk_ids": ["101", "102"]}],
+    }
+    llm = FakeLlm(json.dumps(first), json.dumps(second))
+    graphs = InMemoryConceptGraphRepository()
+    _run(_service(llm, graphs, max_batch_chars=10).extract("50", "attempt-1"))
+    assert len(llm.prompts) == 2
+    assert '[앞 묶음의 개념명 목록] ["해령"]' in llm.prompts[1]
+    assert graphs.get("50").concept_count == 2
+    assert graphs.get("50").relations[0].chunk_ids == ("102",)
+
+
 def test_batch_chunks_keeps_order_and_long_chunk_alone():
     chunks = [SourceChunk("1", "a" * 5), SourceChunk("2", "b" * 20), SourceChunk("3", "c" * 3)]
     assert [[c.chunk_id for c in b] for b in batch_chunks(chunks, 10)] == [["1"], ["2"], ["3"]]

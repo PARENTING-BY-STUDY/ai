@@ -11,7 +11,6 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_valida
 from app.ontology.concept_graph import RelationType, RuleKind
 from app.schemas.base import CamelModel
 
-
 # ==================================================
 # Spring ↔ FastAPI 요청·응답
 # ==================================================
