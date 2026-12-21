@@ -96,7 +96,7 @@ def _location(page, start, end, heading, paragraph) -> str:
         position = f"{start}~{end}줄" if end is not None and end != start else f"{start}줄"
     else:
         position = f"{paragraph}문단" if paragraph is not None else ""
-    return " · ".join(part for part in (heading, position) if part)
+    return " · ".join(part for part in ((heading or "").strip(), position) if part)
 
 
 class DbLearningContextRepository:
@@ -135,7 +135,9 @@ class DbLearningContextRepository:
             evidence = []
             async for doc, locator, page, start, end, heading, paragraph, content in cursor:
                 position = _location(page, start, end, heading, paragraph)
-                if position and str(doc) in document_ids:
+                if str(doc) in document_ids:
+                    # 쪽·제목이 비어도 실제 원문 위치 번호는 유지한다. (AI-API-003)
+                    position = position or f"원문 위치 {locator}"
                     evidence.append(EvidenceChunk(str(doc), str(locator), position, content))
             return evidence
 
