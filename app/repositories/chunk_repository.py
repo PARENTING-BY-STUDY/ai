@@ -3,12 +3,14 @@
 명세(DEC-AI-001): FastAPI는 documentId에 대응하는 공통 자료의 원문 위치(tbl_source_locator)를 통해
 locator_id로 연결된 청크 본문(tbl_source_chunk)을 PostgreSQL에서 직접 조회한다.
 
-아직 DB가 없으므로 인터페이스(Protocol)와 메모리 구현만 둔다.
-PostgreSQL 구현은 AI-API-001(원문 분할·임베딩)의 테이블 구조가 develop에 merge된 뒤 추가한다.
 """
 
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Protocol
+
+from psycopg import AsyncConnection
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,48 @@ class ChunkRepository(Protocol):
         두 경우를 구분해야 Spring이 재시도 여부(DOC-009)를 판단할 수 있다.
         """
         ...
+
+
+# 예를 들어 자료 50의 3쪽을 두 조각으로 나눴다면 위치 하나에 청크 두 개가 연결된다.
+# s는 자료, l은 원문 위치(쪽·줄·문단), c는 그 위치에서 잘라 낸 본문 조각이다.
+# LEFT JOIN은 연결된 위치나 청크가 없어도 자료 행을 남긴다. 아래의 404/422 구분에 필요하다.
+# 같은 위치에 청크가 여러 개면 마지막 정렬 기준인 chunk_id로 읽는 순서를 일정하게 유지한다.
+_SOURCE_CHUNKS = """
+SELECT c.chunk_id, c.chunk_text
+FROM public.tbl_source AS s
+LEFT JOIN public.tbl_source_locator AS l ON l.source_id = s.source_id
+LEFT JOIN public.tbl_source_chunk AS c ON c.locator_id = l.locator_id
+WHERE s.source_id = %s
+ORDER BY l.page_no, l.line_start, l.paragraph_no, l.locator_id, c.chunk_id
+"""
+
+
+class PostgresChunkRepository:
+    def __init__(self, connection: Callable[[], AbstractAsyncContextManager[AsyncConnection]]):
+        # Callable[[], ...]는 인수 없이 호출하는 함수다. 저장소는 필요할 때 이 함수로 연결을 빌린다.
+        self._connection = connection
+
+    async def find_chunks(self, document_id: str) -> list[SourceChunk] | None:
+        # Spring은 자료 번호를 문자열로 보내고 PostgreSQL은 BIGINT로 비교한다.
+        # 예를 들어 "050"과 "50"은 정수로 바꾸면 같지만 Neo4j 문자열 키로는 서로 다르다.
+        # 숫자 형식과 자릿수를 먼저 확인한 뒤 정수로 변환해 다시 쓴 값이 원래 표기와 같은지 본다.
+        if not document_id.isascii() or not document_id.isdecimal() or len(document_id) > 19:
+            return None
+        source_id = int(document_id)
+        # 19자리 숫자 중에도 부호 있는 64비트 정수의 최댓값을 넘는 값이 있다.
+        if source_id > 2**63 - 1 or str(source_id) != document_id:
+            return None
+        async with self._connection() as connection:
+            # %s 자리는 드라이버가 채운다. (source_id,)의 쉼표는 값 하나짜리 튜플을 만든다.
+            cursor = await connection.execute(_SOURCE_CHUNKS, (source_id,))
+            # 연결을 반납하기 전에 결과를 모두 읽어 둔다. 이후 모델은 이 목록만 사용한다.
+            rows = await cursor.fetchall()
+        # 조회 결과가 []이면 자료 자체가 없으므로 서비스에 None을 돌려준다(404).
+        # [(None, None)]이면 자료는 있다. 아래에서 빈 청크 행을 빼면 []가 되어 서비스가 422를 반환한다.
+        if not rows:
+            return None
+        # 실제 청크 번호는 문자열로 맞춰 모델이 반환한 chunk_ids와 비교한다. (AI-API-002)
+        return [SourceChunk(str(key), content) for key, content in rows if key is not None]
 
 
 class InMemoryChunkRepository:

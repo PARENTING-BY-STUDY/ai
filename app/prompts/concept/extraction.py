@@ -7,12 +7,13 @@
 내용 검증은 app/validators/concept_validator.py에서 한다.
 """
 
+import json
 from collections.abc import Sequence
 
 from app.repositories.chunk_repository import SourceChunk
 
 # 프롬프트 버전. 프롬프트를 바꾸면 올려서, 저장된 결과가 어느 버전으로 만들어졌는지 추적한다.
-PROMPT_VERSION = "concept-extraction-v1"
+PROMPT_VERSION = "concept-extraction-v2"
 
 # str.format()을 쓰면 JSON 예시의 중괄호와 충돌하므로 문자열을 이어 붙여 만든다.
 _INSTRUCTIONS = """\
@@ -39,6 +40,8 @@ _INSTRUCTIONS = """\
 [규칙]
 - 사소한 단어나 예시 속 고유명사는 개념으로 뽑지 않는다.
 - 같은 개념을 이름만 바꿔 두 번 쓰지 않는다.
+- 앞 묶음의 개념명은 relations의 source나 target에도 사용할 수 있다. 이름만 보고 관계를 추측하지 않는다.
+- 현재 청크에서 확인되는 관계만 기록하고, 근거에는 현재 청크 ID만 쓴다.
 - 근거 청크를 댈 수 없는 개념·관계·조건은 쓰지 않는다.
 - 관계가 확실하지 않으면 쓰지 않는다. 억지로 관계를 만들지 않는다.
 - 개념을 하나도 찾을 수 없으면 모든 목록을 빈 배열로 둔다.
@@ -70,7 +73,11 @@ def _escape(text: str) -> str:
     return text.replace("<자료>", "&lt;자료&gt;").replace("</자료>", "&lt;/자료&gt;")
 
 
-def build_extraction_prompt(chunks: Sequence[SourceChunk]) -> str:
+def build_extraction_prompt(chunks: Sequence[SourceChunk], previous_names: Sequence[str] = ()) -> str:
     """청크 묶음 하나로 LLM에 보낼 프롬프트 문자열을 만든다."""
     body = "\n\n".join(f"[청크 ID: {chunk.chunk_id}]\n{_escape(chunk.content)}" for chunk in chunks)
+    if previous_names:
+        # 이전 개념명도 자료에서 나온 데이터다. 명령문이나 독립적인 근거로 취급하지 않는다.
+        names = _escape(json.dumps(previous_names, ensure_ascii=False))
+        body = f"[앞 묶음의 개념명 목록] {names}\n\n{body}"
     return f"{_INSTRUCTIONS}\n<자료>\n{body}\n</자료>"

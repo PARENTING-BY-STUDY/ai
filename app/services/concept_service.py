@@ -14,7 +14,11 @@ from collections.abc import Sequence
 from typing import Protocol
 
 from app.core.logging import logger
-from app.prompts.concept.extraction import PROMPT_VERSION, RETRY_SUFFIX, build_extraction_prompt
+from app.prompts.concept.extraction import (
+    PROMPT_VERSION,
+    RETRY_SUFFIX,
+    build_extraction_prompt,
+)
 from app.repositories.chunk_repository import ChunkRepository, SourceChunk
 from app.repositories.concept_graph_repository import ConceptGraphRepository
 from app.schemas.concept import ConceptExtractionResponse, LlmExtractionOutput
@@ -23,6 +27,9 @@ from app.validators.concept_validator import (
     build_concept_graph,
     parse_llm_output,
 )
+
+# 이전 묶음의 개념명은 최대 100자씩이다. 긴 문서에서도 추가 입력량을 제한한다. (AI-API-002)
+MAX_CONTEXT_CONCEPTS = 16
 
 
 class TextGenerator(Protocol):
@@ -111,7 +118,17 @@ class ConceptExtractionService:
             raise ConceptExtractionError.unprocessable()
 
         # ---------- 2) 묶음별 LLM 호출 ----------
-        outputs = [await self._extract_batch(batch) for batch in batch_chunks(chunks, self.max_batch_chars)]
+        outputs = []
+        recent_names: list[str] = []
+        for batch in batch_chunks(chunks, self.max_batch_chars):
+            output = await self._extract_batch(batch, recent_names)
+            # 다른 묶음에 실제로 존재하는 ID라도 모델이 읽지 않은 청크를 근거로 인정하지 않는다.
+            batch_ids = {chunk.chunk_id for chunk in batch}
+            for item in (*output.concepts, *output.relations, *output.rules):
+                item.chunk_ids = [key for key in item.chunk_ids if key in batch_ids]
+            outputs.append(output)
+            names = [concept.name for concept in output.concepts if concept.chunk_ids]
+            recent_names = list(dict.fromkeys(recent_names + names))[-MAX_CONTEXT_CONCEPTS:]
 
         # ---------- 3) 검증·병합 ----------
         result = build_concept_graph(
@@ -140,8 +157,8 @@ class ConceptExtractionService:
             relation_count=result.graph.relation_count,
         )
 
-    async def _extract_batch(self, batch: list[SourceChunk]) -> LlmExtractionOutput:
-        prompt = build_extraction_prompt(batch)
+    async def _extract_batch(self, batch: list[SourceChunk], previous_names: list[str]) -> LlmExtractionOutput:
+        prompt = build_extraction_prompt(batch, previous_names)
         for attempt in range(self.format_retries + 1):
             try:
                 raw = await self.llm.generate(prompt if attempt == 0 else prompt + RETRY_SUFFIX)

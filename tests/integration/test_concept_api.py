@@ -4,6 +4,7 @@
 """
 
 import json
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -120,3 +121,117 @@ def test_503_when_repositories_not_configured(api):
     response = api.post(URL, json={"documentId": "50"}, headers=HEADERS)
     assert response.status_code == 503
     assert _error(response) == "AI_SERVICE_UNAVAILABLE"
+
+
+@pytest.fixture
+def db_path(api, monkeypatch):
+    """실제 API와 저장소를 사용하고 DB 드라이버와 모델만 대체한다."""
+    # 기본 api fixture는 메모리 저장소를 쓰는 서비스를 주입한다. 이 설정을 해제해야
+    # FastAPI가 get_concept_service를 호출해 실제 PostgreSQL·Neo4j 저장소를 조립한다.
+    app.dependency_overrides.pop(get_concept_service, None)
+    # monkeypatch가 이 테스트 동안만 앱의 공용 객체를 교체하고 테스트가 끝나면 원래대로 복원한다.
+    # 일반 호출은 MagicMock으로, await로 결과를 기다리는 호출은 AsyncMock으로 흉내 낸다.
+    pool, driver, llm = MagicMock(), MagicMock(), AsyncMock()
+    monkeypatch.setattr(app.state, "postgres", pool)
+    monkeypatch.setattr(app.state, "neo4j", driver)
+    monkeypatch.setattr(app.state, "llm_client", llm)
+    # async with pool.connection() as conn에서 conn에 들어가는 값이 __aenter__의 반환값이다.
+    # 같은 방식으로 Neo4j 세션도 준비해 실제 DB에 접속하지 않고 호출 내용을 검사한다.
+    conn = pool.connection.return_value.__aenter__.return_value
+    session = driver.session.return_value.__aenter__.return_value
+    tx = AsyncMock()
+
+    async def write(callback, graph):
+        # 드라이버가 하듯이 저장소의 _replace를 실행하되 tx.run은 쿼리와 인수만 기록한다.
+        # 이 테스트로는 실제 Cypher 실행 결과나 DB 롤백 동작까지 확인할 수 없다.
+        await callback(tx, graph)
+
+    session.execute_write = AsyncMock(side_effect=write)
+    cursor = MagicMock()
+    cursor.fetchall = AsyncMock(return_value=[(1, "광합성은 엽록체에서 일어난다.")])
+    conn.execute = AsyncMock(return_value=cursor)
+    llm.generate.return_value = LLM_OUTPUT
+    return api, conn, session, tx, llm
+
+
+# 같은 테스트를 자료 없음, 청크 없음, 공백뿐인 청크 순으로 세 번 실행한다.
+@pytest.mark.parametrize(("rows", "status"), [([], 404), ([(None, None)], 422), ([(1, " ")], 422)])
+def test_missing_source_or_chunks_skips_model_and_graph(db_path, rows, status):
+    api, conn, session, _, llm = db_path
+    conn.execute.return_value.fetchall.return_value = rows
+    response = api.post(URL, json={"documentId": "50"}, headers=HEADERS)
+    assert response.status_code == status
+    # execute의 첫 인수는 SQL, 두 번째는 조회할 자료 번호다. 근거가 없으면 모델과 저장 단계는 건너뛴다.
+    assert conn.execute.await_args.args[1] == (50,)
+    llm.generate.assert_not_awaited()
+    session.execute_write.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure", ["read", "write"])
+def test_database_failure_returns_503(db_path, failure):
+    api, conn, session, tx, llm = db_path
+    if failure == "read":
+        conn.execute.side_effect = TimeoutError()
+    else:
+        # 첫 쿼리(기존 결과 정리)는 성공하고 두 번째 쿼리(새 개념 저장)에서 실패하는 상황이다.
+        tx.run.side_effect = [None, TimeoutError()]
+    response = api.post(URL, json={"documentId": "50"}, headers=HEADERS)
+    assert response.status_code == 503
+    assert _error(response) == "AI_SERVICE_UNAVAILABLE"
+    if failure == "read":
+        llm.generate.assert_not_awaited()
+        session.execute_write.assert_not_awaited()
+    else:
+        session.execute_write.assert_awaited_once()
+
+
+def test_concept_extraction_to_learning(db_path):
+    # 이 예제에서 자료 번호는 50, 청크 번호는 1, 원문 위치 번호는 42, 화면에 보일 쪽수는 3이다.
+    # 서로 다른 숫자를 써야 청크 번호를 원문 위치 번호로 잘못 넘기는 오류도 잡을 수 있다.
+    api, conn, session, tx, llm = db_path
+    output = json.loads(LLM_OUTPUT)
+    output["rules"] = [
+        {"concept": "광합성", "kind": "CONDITION", "text": "빛이 필요하다", "chunk_ids": ["1"]}
+    ]
+    llm.generate.return_value = json.dumps(output)
+    response = api.post(URL, json={"documentId": "50"}, headers=HEADERS)
+    assert response.status_code == 200
+    session.execute_write.assert_awaited_once()
+    # 이 예제는 관계 한 종류와 조건 한 종류가 있어 총 네 번 호출된다. 각 호출의 실제 인수를 꺼낸다.
+    reset, nodes, links, rules = tx.run.await_args_list
+    assert reset.kwargs == {"document": "50", "attempt": "101"}
+    assert all(call.kwargs["document"] == "50" for call in tx.run.await_args_list)
+    assert "PREREQUISITE_OF" in links.args[0]
+    assert "HAS_CONDITION" in rules.args[0]
+    assert rules.kwargs["rows"][0]["chunks"] == ["1"]
+
+    # AI-API-002의 HTTP 응답에는 개념 목록이 없다. 대신 저장 쿼리에 넘긴 키와 청크 번호로
+    # AI-API-003이 Neo4j에서 읽어 올 행을 구성한다. __aiter__는 async for에서 한 행씩 제공한다.
+    node = next(item for item in nodes.kwargs["rows"] if item["key"] == "광합성")
+    graph_result = MagicMock()
+    graph_result.__aiter__.return_value = [{
+        **node, "document": nodes.kwargs["document"], "confusions": [],
+        "conditions": [rules.kwargs["rows"][0]["text"]], "exceptions": [],
+    }]
+    session.run = AsyncMock(return_value=graph_result)
+    conn.execute.return_value.__aiter__.return_value = [
+        (50, 42, 3, None, None, None, None, "광합성은 엽록체에서 일어난다.")
+    ]
+    # 첫 호출은 노트와 문항을 생성한다. 두 번째 호출은 O/X 문장을 원문이 뒷받침하는지 판정한다.
+    llm.generate.side_effect = [
+        json.dumps({
+            "note_blocks": [{"block_ref": "b1", "type": "QA", "content": "장소 → 엽록체", "locator_ids": ["42"]}],
+            "timer_ox": [{"prompt": "광합성은 엽록체에서 일어난다.", "answer": True,
+                          "concept_refs": [node["key"]], "note_block_ref": "b1", "locator_ids": ["42"]}],
+        }),
+        json.dumps({"results": [{"index": 0, "verdict": "SUPPORTED"}]}),
+    ]
+    result = api.post("/internal/ai/v1/subtopic-content-generations", headers=HEADERS, json={
+        "documentIds": ["50"], "subtopicId": "1", "conceptRefs": [node["key"]],
+    })
+    assert result.status_code == 200
+    # 조회에는 자료 50과 청크 1을 사용하지만, 최종 문항의 출처는 원문 위치 42와 p.3이어야 한다.
+    assert conn.execute.await_args.args[1] == ([50], [1])
+    question = result.json()["questions"]["TIMER_OX"][0]
+    assert question["conceptRefs"] == ["광합성"]
+    assert question["sources"] == [{"documentId": "50", "locatorId": "42", "locator": "p.3"}]
