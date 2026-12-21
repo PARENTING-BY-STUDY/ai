@@ -26,6 +26,9 @@ CHUNKS = {
     "50": [SourceChunk("101", "광합성은 빛 에너지로 포도당을 만든다."), SourceChunk("102", "엽록체에서 일어난다.")],
     "51": [],  # 자료는 있지만 청크가 없음
     "52": [SourceChunk("201", "   ")],  # 공백뿐인 청크
+    # 단원 제목 줄이 있는 자료. 모델이 표시한 제목은 이 줄과 대조해 경계로 인정한다.
+    "60": [SourceChunk("101", "1. 광합성\n빛 에너지로 포도당을 만든다."),
+           SourceChunk("102", "2. 엽록체\n광합성이 일어나는 곳이다.")],
 }
 
 
@@ -171,3 +174,59 @@ def test_prompt_escapes_closing_tag_in_source_text():
     service = ConceptExtractionService(llm, InMemoryChunkRepository(chunks), InMemoryConceptGraphRepository())
     _run(service.extract("50", "attempt-1"))
     assert llm.prompts[0].count("</자료>") == 1
+
+
+def test_units_and_candidates_are_saved_without_changing_response():
+    # 묶음 1은 1장 제목과 개념 1개, 묶음 2는 2장 제목과 개념 1개 → 개념 부족으로 통합 후보 1개
+    first = {"concepts": [{"name": "광합성", "chunk_ids": ["101"]}],
+             "sections": [{"title": "1. 광합성", "start_chunk_id": "101"}]}
+    second = {"concepts": [{"name": "엽록체", "chunk_ids": ["102"]}],
+              "sections": [{"title": "2. 엽록체", "start_chunk_id": "102"}]}
+    graphs = InMemoryConceptGraphRepository()
+    llm = FakeLlm(json.dumps(first, ensure_ascii=False), json.dumps(second, ensure_ascii=False))
+    response = _run(_service(llm, graphs, max_batch_chars=10).extract("60", "attempt-1"))
+
+    assert response.model_dump() == {"documentId": "60", "conceptCount": 2, "relationCount": 0}
+    saved = graphs.get("60")
+    assert [(u.title, u.chunk_ids, u.concept_keys) for u in saved.source_units] == [
+        ("1. 광합성", ("101",), ("광합성",)), ("2. 엽록체", ("102",), ("엽록체",)),
+    ]
+    candidate, = saved.unit_candidates
+    assert candidate.kind == "MERGE" and candidate.unit_keys == ("unit-1", "unit-2")
+    assert candidate.chunk_ids == ("101", "102")
+    assert "sections" in llm.prompts[0] and "start_chunk_id" in llm.prompts[0]
+
+
+def test_section_start_outside_current_batch_is_ignored():
+    # 묶음 1에서 아직 읽지 않은 102를 단원 시작으로 표시해도 쓰지 않는다.
+    first = {"concepts": [{"name": "광합성", "chunk_ids": ["101"]}],
+             "sections": [{"title": "2장", "start_chunk_id": "102"}]}
+    second = {"concepts": [{"name": "엽록체", "chunk_ids": ["102"]}]}
+    graphs = InMemoryConceptGraphRepository()
+    llm = FakeLlm(json.dumps(first, ensure_ascii=False), json.dumps(second, ensure_ascii=False))
+    _run(_service(llm, graphs, max_batch_chars=10).extract("50", "attempt-1"))
+    unit, = graphs.get("50").source_units
+    assert unit.boundary_uncertain and unit.chunk_ids == ("101", "102")
+    assert graphs.get("50").unit_candidates == ()
+
+
+def test_reprocessing_replaces_units_and_candidates():
+    graphs = InMemoryConceptGraphRepository()
+    with_sections = {"concepts": [{"name": "광합성", "chunk_ids": ["101"]}, {"name": "엽록체", "chunk_ids": ["102"]}],
+                     "sections": [{"title": "1. 광합성", "start_chunk_id": "101"},
+                                  {"title": "2. 엽록체", "start_chunk_id": "102"}]}
+    _run(_service(FakeLlm(json.dumps(with_sections, ensure_ascii=False)), graphs).extract("60", "attempt-1"))
+    assert len(graphs.get("60").source_units) == 2 and len(graphs.get("60").unit_candidates) == 1
+    _run(_service(FakeLlm(GOOD_OUTPUT), graphs).extract("60", "attempt-2"))
+    assert len(graphs.get("60").source_units) == 1 and graphs.get("60").unit_candidates == ()
+
+
+def test_hallucinated_section_title_is_not_used_as_boundary():
+    # 모델이 원문에 없는 제목으로 102에서 단원이 시작한다고 표시해도 경계로 쓰지 않는다.
+    output = {"concepts": [{"name": "광합성", "chunk_ids": ["101"]}, {"name": "엽록체", "chunk_ids": ["102"]}],
+              "sections": [{"title": "1. 광합성", "start_chunk_id": "101"},
+                           {"title": "3. 세포 호흡", "start_chunk_id": "102"}]}
+    graphs = InMemoryConceptGraphRepository()
+    _run(_service(FakeLlm(json.dumps(output, ensure_ascii=False)), graphs).extract("60", "attempt-1"))
+    unit, = graphs.get("60").source_units
+    assert unit.title == "1. 광합성" and unit.chunk_ids == ("101", "102") and unit.boundary_uncertain
