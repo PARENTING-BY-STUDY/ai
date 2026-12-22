@@ -81,6 +81,10 @@ class RuleKind(StrEnum):
         return "HAS_CONDITION" if self is RuleKind.CONDITION else "HAS_EXCEPTION"
 
 
+# 개념 키의 최대 길이. AI-API-003이 conceptRefs로 받는 길이와 같아야 저장한 개념으로 콘텐츠를 만들 수 있다.
+MAX_CONCEPT_KEY_LENGTH = 100
+
+
 def concept_key(name: str) -> str:
     """개념 이름을 비교용 키로 바꾼다.
 

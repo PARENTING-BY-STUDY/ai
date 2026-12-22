@@ -6,7 +6,7 @@
 
 from typing import Annotated
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PrivateAttr, field_validator
 
 from app.ontology.concept_graph import RelationType, RuleKind
 from app.schemas.base import CamelModel
@@ -54,17 +54,30 @@ class ErrorResponse(CamelModel):
 # ==================================================
 # LLM은 필드를 빼먹거나 모르는 필드를 덧붙일 수 있다.
 # - 모르는 필드는 무시한다(extra="ignore").
-# - 형식 자체가 틀리면 ValidationError → 서비스에서 재요청한다.
+# - 항목 하나의 형식이 틀리면 그 항목만 버린다(validators의 parse_llm_output).
+#   전체 구조가 틀렸거나 쓸 수 있는 항목이 없을 때만 서비스에서 재요청한다.
 # - 내용 검증(존재하지 않는 개념 참조, 근거 없는 항목 등)은 validators에서 한다.
 
 
 def _ids_to_str(value):
-    # LLM이 청크 ID를 숫자(101)로 줄 때가 있어 문자열("101")로 맞춘다.
+    # LLM이 청크 ID를 숫자(101)로 줄 때가 있어 문자열("101")로 맞춘다. null은 근거 없음과 같게 본다.
+    if value is None:
+        return []
     return [str(v) for v in value] if isinstance(value, list) else value
 
 
 # 근거 청크 ID 목록. 비어 있어도 형식 오류로 보지 않고, 근거 없는 항목은 validators에서 버린다.
 ChunkIds = Annotated[list[str], BeforeValidator(_ids_to_str)]
+
+
+def _to_str(value):
+    # 숫자 ID(101)나 null이 와도 형식 오류로 만들지 않는다. 빈 값은 원 단원을 만들 때 버린다.
+    return "" if value is None else str(value)
+
+
+def _none_to_empty(value):
+    # 정의는 없어도 되는 값이다. null 하나 때문에 근거가 있는 개념을 버리지 않는다.
+    return "" if value is None else value
 
 
 class _LlmModel(BaseModel):
@@ -73,7 +86,7 @@ class _LlmModel(BaseModel):
 
 class LlmConcept(_LlmModel):
     name: str = Field(min_length=1, max_length=100)
-    definition: str = ""
+    definition: Annotated[str, BeforeValidator(_none_to_empty)] = ""
     chunk_ids: ChunkIds = Field(default_factory=list)
 
 
@@ -89,11 +102,6 @@ class LlmRule(_LlmModel):
     kind: RuleKind
     text: str = Field(min_length=1, max_length=500)
     chunk_ids: ChunkIds = Field(default_factory=list)
-
-
-def _to_str(value):
-    # 숫자 ID(101)나 null이 와도 형식 오류로 만들지 않는다. 빈 값은 원 단원을 만들 때 버린다.
-    return "" if value is None else str(value)
 
 
 class LlmSection(_LlmModel):
@@ -115,3 +123,10 @@ class LlmExtractionOutput(_LlmModel):
     relations: list[LlmRelation] = Field(default_factory=list)
     rules: list[LlmRule] = Field(default_factory=list)
     sections: Annotated[list[LlmSection], BeforeValidator(_sections_or_empty)] = Field(default_factory=list)
+
+    # 형식이 틀려 버린 항목 수. LLM이 보내는 값이 아니라 parse_llm_output이 세어 넣는다.
+    _malformed_count: int = PrivateAttr(default=0)
+
+    @property
+    def malformed_count(self) -> int:
+        return self._malformed_count

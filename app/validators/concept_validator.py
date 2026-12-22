@@ -1,8 +1,8 @@
 """AI-API-002 · LLM 출력 형식·내용 검증
 
 두 단계로 나눈다.
-1. parse_llm_output(): 문자열 → LlmExtractionOutput. JSON이 아니거나 형식이 틀리면 LlmOutputFormatError.
-   서비스는 이 오류를 받으면 LLM에 다시 요청한다.
+1. parse_llm_output(): 문자열 → LlmExtractionOutput. 형식이 틀린 항목은 그 항목만 버린다.
+   JSON이 아니거나 쓸 수 있는 항목이 없으면 LlmOutputFormatError. 서비스는 이 오류를 받으면 LLM에 다시 요청한다.
 2. build_concept_graph(): 여러 번의 LLM 출력(청크 묶음별)을 하나로 합치고, 저장하면 안 되는 항목을 버린다.
    - 입력에 없는 청크 ID를 근거로 댄 경우 그 ID는 버리고, 근거가 하나도 안 남은 항목은 통째로 버린다.
    - 존재하지 않는 개념을 가리키는 관계·조건, 자기 자신과의 관계, 중복은 버린다.
@@ -18,19 +18,24 @@ from dataclasses import dataclass
 from pydantic import ValidationError
 
 from app.ontology.concept_graph import (
+    MAX_CONCEPT_KEY_LENGTH,
     ConceptGraph,
     ConceptNode,
     ConceptRelation,
     ConceptRule,
     concept_key,
 )
-from app.schemas.concept import LlmExtractionOutput
+from app.schemas.concept import LlmConcept, LlmExtractionOutput, LlmRelation, LlmRule
 
 # 정의가 너무 길면 저장·표시 부담이 커서 자른다. (LLM이 문단 전체를 복사하는 경우 대비)
 MAX_DEFINITION_LENGTH = 500
 
 # ```json ... ``` 코드 블록. 프롬프트에서 금지해도 모델이 붙일 때가 있다.
 _CODE_FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
+
+
+# 항목 단위로 읽는 목록. sections는 보조 정보라 스키마에서 따로 느슨하게 받는다.
+_ITEM_MODELS = {"concepts": LlmConcept, "relations": LlmRelation, "rules": LlmRule}
 
 
 class LlmOutputFormatError(ValueError):
@@ -54,12 +59,32 @@ def parse_llm_output(raw: str) -> LlmExtractionOutput:
         raise LlmOutputFormatError("JSON 파싱에 실패했습니다.") from error
     if not isinstance(data, dict):
         raise LlmOutputFormatError("JSON 최상위가 객체가 아닙니다.")
-    try:
-        return LlmExtractionOutput.model_validate(data)
-    except ValidationError as error:
-        # 오류 위치(필드 경로)만 남기고 입력값은 남기지 않는다.
-        fields = sorted({".".join(map(str, e["loc"])) for e in error.errors()})
-        raise LlmOutputFormatError(f"출력 형식이 맞지 않습니다: {fields}") from error
+
+    # 항목 하나가 틀렸다고 묶음 전체를 버리면 정상 개념까지 잃고 503이 된다. 읽지 못한 항목만 버린다.
+    items: dict[str, list] = {}
+    bad_fields: list[str] = []
+    for name, model in _ITEM_MODELS.items():
+        values = data.get(name)
+        if values is None:
+            values = []
+        if not isinstance(values, list):
+            raise LlmOutputFormatError(f"출력 형식이 맞지 않습니다: {[name]}")
+        items[name] = []
+        for index, value in enumerate(values):
+            try:
+                items[name].append(model.model_validate(value))
+            except ValidationError as error:
+                # 오류 위치(필드 경로)만 남기고 입력값은 남기지 않는다.
+                bad_fields += [".".join(map(str, (name, index, *e["loc"]))) for e in error.errors()]
+        # 개념을 보냈는데 모두 읽지 못했다면 관계만 남아도 쓸 수 없으므로 다시 요청한다.
+        if name == "concepts" and values and not items[name]:
+            raise LlmOutputFormatError(f"출력 형식이 맞지 않습니다: {bad_fields}")
+    if bad_fields and not any(items.values()):
+        raise LlmOutputFormatError(f"출력 형식이 맞지 않습니다: {bad_fields}")
+
+    output = LlmExtractionOutput.model_validate({**data, **items})
+    output._malformed_count = sum(len(data.get(name) or []) - len(items[name]) for name in _ITEM_MODELS)
+    return output
 
 
 @dataclass(frozen=True)
@@ -81,7 +106,7 @@ def build_concept_graph(
     allowed_chunk_ids: set[str],
 ) -> GraphBuildResult:
     outputs = list(outputs)
-    dropped = 0
+    dropped = sum(output.malformed_count for output in outputs)
 
     # ---------- 1) 개념: 같은 키는 하나로 합친다 ----------
     # 청크 묶음이 여러 개면 같은 개념이 여러 번 나온다. 이름·정의는 처음 것을 쓰고 근거는 합친다.
@@ -92,7 +117,8 @@ def build_concept_graph(
         for concept in output.concepts:
             key = concept_key(concept.name)
             ids = _valid_ids(concept.chunk_ids, allowed_chunk_ids)
-            if not key or not ids:
+            # NFKC 정규화로 이름보다 키가 길어질 수 있어 키 길이를 따로 확인한다.
+            if not key or len(key) > MAX_CONCEPT_KEY_LENGTH or not ids:
                 dropped += 1
                 continue
             names.setdefault(key, concept.name.strip())
