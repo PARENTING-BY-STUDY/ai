@@ -82,7 +82,7 @@ def test_validate_speed_bingo_filters_outside_locator_and_duplicates():
     assert valid[0].sources == [SourceRef(document_id="50", locator_id="loc-1", locator="p.3")]
 
 
-def test_fill_speed_bingo_uses_fallback_terms_before_repeating():
+def test_fill_speed_bingo_uses_fallback_terms_without_repeating():
     base = [
         SpeedBingoTerm(
             term="트랜잭션",
@@ -96,10 +96,26 @@ def test_fill_speed_bingo_uses_fallback_terms_before_repeating():
         BingoFallbackTerm("정규화", "중복 제거 분해 과정", "50", "loc-2", "p.4"),
     ]
     filled = fill_speed_bingo(base, fallbacks, target=9)
-    assert len(filled) == 9
-    assert [t.term for t in filled[:3]] == ["트랜잭션", "인덱스", "정규화"]
-    assert filled[3].term == "트랜잭션"
+    assert len(filled) == 3
+    assert [t.term for t in filled] == ["트랜잭션", "인덱스", "정규화"]
     assert fill_speed_bingo([], [], target=9) == []
+
+
+def test_fill_speed_bingo_caps_at_target_when_fallbacks_are_sufficient():
+    base = [
+        SpeedBingoTerm(
+            term="트랜잭션",
+            definition="작업 단위",
+            sources=[SourceRef(document_id="50", locator_id="loc-1", locator="p.3")],
+        )
+    ]
+    fallbacks = [
+        BingoFallbackTerm(f"보충용어{i}", f"설명 {i}", "50", "loc-1", "p.3")
+        for i in range(1, 11)
+    ]
+    filled = fill_speed_bingo(base, fallbacks, target=9)
+    assert len(filled) == 9
+    assert len({t.term for t in filled}) == 9
 
 
 def test_validate_and_fill_pinpoint_enforces_structure():

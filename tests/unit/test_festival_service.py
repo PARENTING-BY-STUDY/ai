@@ -127,15 +127,51 @@ async def test_supplement_failure_falls_back_to_repeating_valid_items():
 
 
 @pytest.mark.anyio
-async def test_speed_bingo_uses_note_fallback_terms_and_repeats_to_nine():
+async def test_speed_bingo_uses_note_fallback_terms_to_reach_nine():
+    repo = InMemoryFestivalContextRepository(
+        evidence=[FestivalEvidenceChunk("50", "loc-1", "p.3", "트랜잭션은 원자성과 격리성을 가진다.")],
+        concepts=[FestivalConceptContext("c-1", "트랜잭션", "논리적 작업 단위", document_id="50")],
+        subtopic_locators={"topic-1": ["loc-1"]},
+        bingo_fallback_terms=[
+            BingoFallbackTerm(f"보충용어{i}", f"정리 노트 보충 설명 {i}", "50", "loc-1", "p.3")
+            for i in range(1, 9)
+        ],
+    )
+    first = json.dumps({"terms": [{"term": "원자성", "definition": "전부 반영 또는 취소", "locator_ids": ["loc-1"]}]})
+    llm = SequencedLlm([first, json.dumps({"terms": []}), json.dumps({"terms": []})])
+    service = FestivalContentService(llm, repo, supplement_rounds=2)
+    req = FestivalContentRequest(gameId="game-1", year=1, eventType="SPEED_BINGO", subtopicIds=["topic-1"])
+
+    res = await service.generate(req)
+    assert len(res.content.terms) == 9
+    assert len({t.term for t in res.content.terms}) == 9
+    assert [t.term for t in res.content.terms[:3]] == ["원자성", "보충용어1", "보충용어2"]
+
+
+@pytest.mark.anyio
+async def test_speed_bingo_raises_422_when_still_under_nine_after_fallback():
     first = json.dumps({"terms": [{"term": "원자성", "definition": "전부 반영 또는 취소", "locator_ids": ["loc-1"]}]})
     llm = SequencedLlm([first, json.dumps({"terms": []}), json.dumps({"terms": []})])
     service = FestivalContentService(llm, _repo(), supplement_rounds=2)
     req = FestivalContentRequest(gameId="game-1", year=1, eventType="SPEED_BINGO", subtopicIds=["topic-1"])
 
-    res = await service.generate(req)
-    assert len(res.content.terms) == 9
-    assert [t.term for t in res.content.terms[:3]] == ["원자성", "보충용어1", "보충용어2"]
+    with pytest.raises(FestivalContentError) as exc:
+        await service.generate(req)
+    assert exc.value.status_code == 422
+    assert exc.value.business_code == "AI_INPUT_UNPROCESSABLE"
+
+
+@pytest.mark.anyio
+async def test_speed_bingo_propagates_503_when_supplement_fails_and_under_nine():
+    first = json.dumps({"terms": [{"term": "원자성", "definition": "전부 반영 또는 취소", "locator_ids": ["loc-1"]}]})
+    llm = SequencedLlm([first, TimeoutError("supplement timeout")])
+    service = FestivalContentService(llm, _repo(), supplement_rounds=2)
+    req = FestivalContentRequest(gameId="game-1", year=1, eventType="SPEED_BINGO", subtopicIds=["topic-1"])
+
+    with pytest.raises(FestivalContentError) as exc:
+        await service.generate(req)
+    assert exc.value.status_code == 503
+    assert exc.value.business_code == "AI_SERVICE_UNAVAILABLE"
 
 
 @pytest.mark.anyio
