@@ -1,8 +1,10 @@
 """AI-API-002 · LLM 출력 파싱과 검증 규칙 테스트 (외부 호출 없음)"""
 
+import json
+
 import pytest
 
-from app.ontology.concept_graph import RelationType, RuleKind, concept_key
+from app.ontology.concept_graph import MAX_CONCEPT_KEY_LENGTH, RelationType, RuleKind, concept_key
 from app.schemas.concept import ConceptExtractionRequest, LlmExtractionOutput
 from app.validators.concept_validator import (
     LlmOutputFormatError,
@@ -68,6 +70,45 @@ def test_parse_error_message_does_not_include_source_text():
     with pytest.raises(LlmOutputFormatError) as error:
         parse_llm_output('{"concepts": [{"name": "", "definition": "비밀 원문", "chunk_ids": []}]}')
     assert "비밀 원문" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"concepts": [{"name": "가" * 101, "chunk_ids": ["102"]}]},  # 너무 긴 이름
+        {"concepts": ["객체가 아닌 값"]},
+        {"relations": [{"type": "CAUSES", "source": "a", "target": "b", "chunk_ids": ["101"]}]},
+        {"rules": [{"concept": "광합성", "kind": "CONDITION", "text": None, "chunk_ids": ["101"]}]},
+    ],
+)
+def test_parse_drops_only_malformed_item(bad):
+    good = {"name": "광합성", "definition": "정의", "chunk_ids": ["101"]}
+    data = {**bad, "concepts": [good, *bad.get("concepts", [])]}
+    output = parse_llm_output(json.dumps(data, ensure_ascii=False))
+    assert [c.name for c in output.concepts] == ["광합성"]
+    assert output.relations == [] and output.rules == []
+    assert output.malformed_count == 1
+    # 버린 항목은 저장 결과의 버린 항목 수에도 더해진다.
+    assert build_concept_graph("50", "attempt-1", [output], {"101"}).dropped == 1
+
+
+def test_parse_accepts_null_definition_chunk_ids_and_lists():
+    output = parse_llm_output(
+        '{"concepts": [{"name": "광합성", "definition": null, "chunk_ids": ["101"]},'
+        ' {"name": "엽록체", "chunk_ids": null}], "relations": null, "rules": null}'
+    )
+    assert output.malformed_count == 0
+    assert output.concepts[0].definition == ""
+    # 근거가 null인 개념은 근거 없는 개념과 같으므로 저장 단계에서 버린다.
+    graph = build_concept_graph("50", "attempt-1", [output], {"101"}).graph
+    assert [c.name for c in graph.concepts] == ["광합성"]
+
+
+@pytest.mark.parametrize("raw", ['{"concepts": {}}', '{"concepts": [{"name": ""}], "rules": ['
+                                 '{"concept": "a", "kind": "CONDITION", "text": "b", "chunk_ids": ["1"]}]}'])
+def test_parse_rejects_wrong_list_or_all_malformed_concepts(raw):
+    with pytest.raises(LlmOutputFormatError):
+        parse_llm_output(raw)
 
 
 # ---------- 내용 검증·병합 ----------
@@ -143,3 +184,13 @@ def test_merge_same_concept_across_batches():
     assert concept.key == concept_key("광합성")
     assert concept.definition == "정의"  # 앞 묶음의 정의가 비어 있으면 뒤 묶음 정의를 쓴다.
     assert concept.chunk_ids == ("101", "103")
+
+
+def test_concept_with_key_longer_than_limit_is_dropped():
+    # "㍿"는 정규화하면 네 글자가 된다. 이름은 100자 이하여도 키는 AI-API-003이 받는 길이를 넘는다.
+    result = _build({"concepts": [
+        {"name": "㍿" * 30, "chunk_ids": ["101"]},
+        {"name": "a" * MAX_CONCEPT_KEY_LENGTH, "chunk_ids": ["101"]},
+    ]})
+    assert [len(c.key) for c in result.graph.concepts] == [MAX_CONCEPT_KEY_LENGTH]
+    assert result.dropped == 1
