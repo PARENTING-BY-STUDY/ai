@@ -32,7 +32,7 @@ CREATE FUNCTION erd_metadata(value text) RETURNS jsonb LANGUAGE sql IMMUTABLE ST
 CREATE TABLE tbl_source (source_id bigint PRIMARY KEY);
 CREATE TABLE tbl_source_processing_attempt (source_attempt_id bigint PRIMARY KEY, source_id bigint,
     stage_code text, attempt_no int, status_code text, validation_result text, failure_reason text,
-    failure_code text, finished_at timestamptz);
+    failure_code text, finished_at timestamptz, applied_at timestamptz);
 CREATE TABLE tbl_source_locator (locator_id bigint PRIMARY KEY, source_id bigint, page_no int);
 CREATE TABLE tbl_source_chunk (chunk_id bigint PRIMARY KEY, locator_id bigint, chunk_text text);
 CREATE TABLE tbl_subtopic (subtopic_id bigint PRIMARY KEY, source_id bigint, subtopic_title text,
@@ -122,6 +122,16 @@ async def verify(connection):
     await repo.mark_failed(101, "AI_SERVICE_UNAVAILABLE", "사유")
     with pytest.raises(AttemptMismatchError):
         await repo.mark_failed(101, "INTERNAL_SERVER_ERROR", "나중 사유")
+    async with connection() as conn:
+        await conn.execute(
+            "UPDATE tbl_source_processing_attempt SET applied_at = now() WHERE source_attempt_id = 101")
+    # Spring이 이미 반영한 시도의 뒤늦은 저장은 막는다.
+    with pytest.raises(AttemptMismatchError):
+        await repo.save_content(2, 101, make_content())
+    assert not await repo.is_prepared(2)
+    async with connection() as conn:
+        await conn.execute(
+            "UPDATE tbl_source_processing_attempt SET applied_at = NULL WHERE source_attempt_id = 101")
     assert await repo.save_content(2, 101, make_content()) is False
     assert await status(101) == ("FAILED", True)
     async with connection() as conn:

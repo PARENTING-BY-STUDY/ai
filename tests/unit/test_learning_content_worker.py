@@ -3,10 +3,12 @@
 import asyncio
 
 import pytest
+from psycopg import DataError, IntegrityError, OperationalError
+from psycopg_pool import PoolTimeout
 
 from app.repositories.learning_content_repository import InMemoryLearningContentRepository
 from app.repositories.source_repository import COMPLETED, FAILED, PROCESSING
-from app.services.learning_content_service import STORAGE_FAILED_REASON
+from app.services.learning_content_service import STORAGE_FAILED_REASON, STORAGE_REJECTED_REASON
 from app.workers.document_indexing_worker import INTERNAL_ERROR_CODE
 from app.workers.learning_content_worker import LearningContentWorker
 from tests.unit.test_learning_service import REQUEST, FakeLlm, content, make, ox, repo, subjective
@@ -58,6 +60,14 @@ def test_result_is_kept_when_another_subtopic_failed_first():
     assert results.status == FAILED
 
 
+def test_late_result_of_applied_attempt_is_dropped():
+    # Spring이 실패를 반영한 뒤 끝난 작업은 저장하지 않는다.
+    results = InMemoryLearningContentRepository(subtopics=(1, 2), status=FAILED)
+    results.applied = True
+    run(results, GOOD)
+    assert results.contents[1] is None
+
+
 def test_retry_generates_only_failed_subtopic():
     # 소주제 1이 실패하면 2·3이 성공해도 시도는 FAILED다. 재시도는 1만 새로 만든다. (DOC-009)
     results = InMemoryLearningContentRepository(subtopics=(1, 2, 3))
@@ -91,9 +101,13 @@ def test_content_without_playable_activity_is_not_saved():
 
 @pytest.mark.parametrize(("method", "error", "code", "reason"), [
     ("save_content", ConnectionError(), "AI_SERVICE_UNAVAILABLE", STORAGE_FAILED_REASON),
+    ("save_content", OperationalError(), "AI_SERVICE_UNAVAILABLE", STORAGE_FAILED_REASON),
+    ("save_content", PoolTimeout(), "AI_SERVICE_UNAVAILABLE", STORAGE_FAILED_REASON),
+    ("save_content", IntegrityError("문항 원문"), INTERNAL_ERROR_CODE, STORAGE_REJECTED_REASON),
+    ("save_content", DataError("문항 원문"), INTERNAL_ERROR_CODE, STORAGE_REJECTED_REASON),
     ("is_prepared", ConnectionError(), "AI_SERVICE_UNAVAILABLE", STORAGE_FAILED_REASON),
 ])
-def test_storage_failure_is_recorded(monkeypatch, method, error, code, reason):
+def test_storage_failure_is_recorded(monkeypatch, caplog, method, error, code, reason):
     results = InMemoryLearningContentRepository()
 
     async def fail(*args):
@@ -102,6 +116,7 @@ def test_storage_failure_is_recorded(monkeypatch, method, error, code, reason):
     monkeypatch.setattr(results, method, fail)
     run(results, GOOD)
     assert (results.status, results.failure) == (FAILED, (code, reason))
+    assert "문항 원문" not in caplog.text
 
 
 def test_unexpected_error_is_recorded_without_detail(monkeypatch):
