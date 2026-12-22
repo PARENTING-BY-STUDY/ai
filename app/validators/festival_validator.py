@@ -316,7 +316,7 @@ def fill_speed_bingo(
     *,
     target: int = SPEED_BINGO_TERM_COUNT,
 ) -> list[SpeedBingoTerm]:
-    """9개 미만이면 정리 노트·학습 문항 용어로 먼저 보충하고, 그래도 부족하면 반복 배치한다."""
+    """9개 미만이면 정리 노트·학습 문항 용어로 보충한다. 보충 후에도 부족하면 반복하지 않고 그대로 반환한다."""
     result = list(terms[:target])
     seen = {_normalize(item.term) for item in result}
 
@@ -335,13 +335,6 @@ def fill_speed_bingo(
             )
         )
 
-    if not result:
-        return []
-    base = list(result)
-    index = 0
-    while len(result) < target:
-        result.append(base[index % len(base)].model_copy(deep=True))
-        index += 1
     return result
 
 
