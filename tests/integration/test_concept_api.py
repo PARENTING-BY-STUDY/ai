@@ -13,6 +13,7 @@ from app.api.v1.concept import get_concept_service
 from app.main import app
 from app.repositories.chunk_repository import InMemoryChunkRepository, SourceChunk
 from app.repositories.concept_graph_repository import InMemoryConceptGraphRepository
+from app.repositories.learning_content_repository import InMemoryLearningContentRepository
 from app.services.concept_service import ConceptExtractionService
 
 URL = "/internal/ai/v1/concept-extractions"
@@ -211,7 +212,7 @@ def test_database_failure_returns_503(db_path, failure):
         session.execute_write.assert_awaited_once()
 
 
-def test_concept_extraction_to_learning(db_path):
+def test_concept_extraction_to_learning(db_path, monkeypatch):
     # 이 예제에서 자료 번호는 50, 청크 번호는 1, 원문 위치 번호는 42, 화면에 보일 쪽수는 3이다.
     # 서로 다른 숫자를 써야 청크 번호를 원문 위치 번호로 잘못 넘기는 오류도 잡을 수 있다.
     api, conn, session, tx, llm = db_path
@@ -253,17 +254,21 @@ def test_concept_extraction_to_learning(db_path):
     llm.generate.side_effect = [
         json.dumps({
             "note_blocks": [{"block_ref": "b1", "type": "QA", "content": "장소 → 엽록체", "locator_ids": ["42"]}],
-            "timer_ox": [{"prompt": "광합성은 엽록체에서 일어난다.", "answer": True,
-                          "concept_refs": [node["key"]], "note_block_ref": "b1", "locator_ids": ["42"]}],
+            "timer_ox": [{"prompt": f"광합성은 엽록체에서 일어난다. {no}", "answer": True,
+                          "concept_refs": [node["key"]], "note_block_ref": "b1", "locator_ids": ["42"]}
+                         for no in range(3)],
         }),
-        json.dumps({"results": [{"index": 0, "verdict": "SUPPORTED"}]}),
+        json.dumps({"results": [{"index": no, "verdict": "SUPPORTED"} for no in range(3)]}),
     ]
+    results = InMemoryLearningContentRepository(concepts=[node["key"]])
+    monkeypatch.setattr("app.api.v1.learning.DbLearningContentRepository", lambda connection: results)
     result = api.post("/internal/ai/v1/subtopic-content-generations", headers=HEADERS, json={
         "documentIds": ["50"], "subtopicId": "1", "conceptRefs": [node["key"]],
     })
-    assert result.status_code == 200
+    assert result.status_code == 202
     # 조회에는 자료 50과 청크 1을 사용하지만, 최종 문항의 출처는 원문 위치 42와 p.3이어야 한다.
     assert conn.execute.await_args.args[1] == ([50], [1])
-    question = result.json()["questions"]["TIMER_OX"][0]
-    assert question["conceptRefs"] == ["광합성"]
-    assert question["sources"] == [{"documentId": "50", "locatorId": "42", "locator": "p.3"}]
+    question = results.contents[1].questions.timer_ox[0]
+    assert question.concept_refs == ["광합성"]
+    source = question.sources[0]
+    assert (source.document_id, source.locator_id, source.locator) == ("50", "42", "p.3")
