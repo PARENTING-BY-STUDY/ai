@@ -35,7 +35,7 @@ MAX_QUESTIONS_PER_KIND = 10
 class NoteBlockType(StrEnum):
     """정리 노트 칸 9종(DOC-API-015 비고의 순서).
 
-    값은 ERD tbl_note_block.block_type의 CHECK 제약과 같아야 한다. 다르면 Spring 저장 시 제약 조건에 걸린다.
+    값은 ERD tbl_note_block.block_type의 CHECK 제약과 같아야 한다. 다르면 저장 시 제약 조건에 걸린다.
     노트 열람(DOC-API-015)과 프론트도 이 값을 그대로 쓴다.
     """
 
@@ -94,20 +94,13 @@ ConceptRefText = Annotated[str, Field(min_length=1, max_length=100)]
 class SubtopicContentRequest(CamelModel):
     """POST /internal/ai/v1/subtopic-content-generations 요청 본문."""
 
-    subtopic_id: IdText = Field(examples=["topic-1"])
+    # 소주제 번호(tbl_subtopic.subtopic_id) 문자열. 결과를 이 번호로 저장하므로 숫자가 아니면 400이다.
+    subtopic_id: str = Field(pattern=r"^\d{1,18}$", examples=["1"])
     # 명세(DEC-AI-002): 근거로 쓸 공통 자료 번호(tbl_source.source_id) 문자열 목록.
     # 이 목록 밖의 자료는 근거로 쓰지 않는다(AGENTS.md: 허용 범위를 넓히지 않는다).
     document_ids: list[IdText] = Field(min_length=1, max_length=20, examples=[["50"]])
     # 소주제에 속한 개념 ID. 커리큘럼(DOC-API-013)이 소주제당 2~4개로 정하지만 여유를 둔다.
     concept_refs: list[ConceptRefText] = Field(min_length=1, max_length=20, examples=[["concept-1"]])
-
-    @field_validator("subtopic_id")
-    @classmethod
-    def _not_blank(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("subtopicId가 비어 있습니다.")
-        return value
 
     @field_validator("document_ids", "concept_refs")
     @classmethod
@@ -189,7 +182,13 @@ class GeneratedQuestions(CamelModel):
 
 
 class SubtopicContentResponse(CamelModel):
-    """200 응답: { subtopicId, noteChapter, questions }"""
+    """202 접수 응답. 생성 결과는 DB에 저장하고 완료 콜백으로 알린다. (AI-API-003, AI-API-006)"""
+
+    subtopic_id: str
+
+
+class SubtopicContent(CamelModel):
+    """검증을 통과해 저장할 소주제 콘텐츠."""
 
     subtopic_id: str
     note_chapter: NoteChapter
