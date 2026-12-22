@@ -70,11 +70,12 @@ _IS_PREPARED = "SELECT note_prepared_at IS NOT NULL FROM public.tbl_subtopic WHE
 
 # 자료 행을 잠가 같은 자료의 소주제 저장을 한 번에 하나씩 처리한다. Spring의 결과 반영도 같은 순서로 잠근다.
 # 다른 소주제가 먼저 실패해 FAILED가 됐어도, 이미 만든 콘텐츠는 저장해 재시도 때 다시 만들지 않는다.
+# 단, Spring이 결과를 이미 반영한 시도(applied_at)의 뒤늦은 저장은 막는다.
 _LOCK_ATTEMPT = f"""
 SELECT s.source_id, a.status_code
 FROM public.tbl_source s
 JOIN public.tbl_source_processing_attempt a ON a.source_id = s.source_id
-WHERE a.status_code IN ('PROCESSING', 'FAILED') AND {_IS_CONTENT_ATTEMPT}
+WHERE a.status_code IN ('PROCESSING', 'FAILED') AND a.applied_at IS NULL AND {_IS_CONTENT_ATTEMPT}
 FOR NO KEY UPDATE OF s, a
 """
 
@@ -240,6 +241,8 @@ class InMemoryLearningContentRepository:
         self.source_id, self.attempt_id, self.status = source_id, attempt_id, status
         self.concepts = set(concepts)
         self.failure: tuple[str, str] | None = None
+        # Spring이 결과를 반영했으면 True (applied_at)
+        self.applied = False
         # { subtopic_id: 저장된 콘텐츠 }. 아직 준비되지 않은 소주제는 None.
         self.contents: dict[int, SubtopicContent | None] = dict.fromkeys(subtopics)
 
@@ -255,7 +258,7 @@ class InMemoryLearningContentRepository:
 
     async def save_content(self, subtopic_id: int, source_attempt_id: int, content: SubtopicContent | None) -> bool:
         if (source_attempt_id != self.attempt_id or self.status not in (PROCESSING, FAILED)
-                or subtopic_id not in self.contents):
+                or self.applied or subtopic_id not in self.contents):
             raise AttemptMismatchError("콘텐츠를 저장할 수 있는 시도를 찾을 수 없습니다.")
         if self.contents[subtopic_id] is None:
             self.contents[subtopic_id] = content

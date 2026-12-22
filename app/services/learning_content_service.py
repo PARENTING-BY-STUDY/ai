@@ -9,7 +9,7 @@
 5. 끝내 실패한 문항은 빼고, 유형별 최대 10문항으로 자른다 → 문항이 0개면 422
 6. 활동을 하나도 편성할 수 없으면 422, 아니면 노트·문항 저장. 자료의 모든 소주제가 저장됐을 때만 시도를 완료로 기록
 
-접수 뒤의 422·503은 HTTP 응답이 아니라 처리 시도의 failure_code로 남는다.
+접수 뒤의 422·500·503은 HTTP 응답이 아니라 처리 시도의 failure_code로 남는다.
 
 [재시도·폴백 정리 (DOC-API-004)]
 | 상황                              | 이 서비스의 처리                     | 결과                                    |
@@ -21,6 +21,8 @@
 | 첫 O/X 정답 검증 LLM 호출 실패    | 재시도하지 않음                      | 503 (검증 안 된 O/X는 내보내지 않음)    |
 | 재생성·재검증 중 LLM 호출 실패    | 재생성을 멈추고 통과한 문항만 사용   | 저장 (문항이 0개면 422)                 |
 | 노트 칸 0개 또는 문항 0개         | -                                    | 422 AI_INPUT_UNPROCESSABLE(근거 부족)   |
+| DB 연결 끊김·시간 초과            | 재시도하지 않음                      | 503                                     |
+| DB 제약 위반·데이터 형식 오류     | 재시도하지 않음                      | 500 INTERNAL_SERVER_ERROR               |
 문항 재생성 3회는 한 요청 안의 한도이고, Spring의 3회 재시도는 요청 단위 한도로 따로 센다.
 
 [SHA-256 재사용]
@@ -32,6 +34,8 @@
 from collections.abc import Sequence
 from typing import Protocol
 
+from psycopg import Error as DatabaseError
+from psycopg import InterfaceError, OperationalError
 from pydantic import BaseModel
 
 from app.core.logging import logger
@@ -48,7 +52,6 @@ from app.repositories.learning_context_repository import (
     EvidenceChunk,
     LearningContextRepository,
 )
-from app.repositories.source_repository import AttemptMismatchError
 from app.schemas.learning import (
     MAX_QUESTIONS_PER_KIND,
     GeneratedQuestions,
@@ -79,6 +82,10 @@ MIN_OX = MIN_CHOICES = 3
 MIN_SUBJECTIVE = 1
 
 STORAGE_FAILED_REASON = "학습 콘텐츠 저장소 처리에 실패했습니다."
+STORAGE_REJECTED_REASON = "학습 콘텐츠가 저장 규칙에 맞지 않습니다."
+
+# 다시 시도하면 풀릴 수 있는 저장소 장애. 연결 풀 대기 초과(PoolTimeout)와 교착도 OperationalError에 속한다.
+TRANSIENT_STORAGE_ERRORS = (OperationalError, InterfaceError, OSError)
 
 
 class TextGenerator(Protocol):
@@ -114,6 +121,10 @@ class LearningContentError(Exception):
     @classmethod
     def unavailable(cls, reason: str | None = None):
         return cls(503, "AI_SERVICE_UNAVAILABLE", "AI 응답을 받지 못했습니다. 잠시 후 다시 시도해 주세요.", reason)
+
+    @classmethod
+    def internal(cls, reason: str | None = None):
+        return cls(500, "INTERNAL_SERVER_ERROR", "서버 내부 오류가 발생했습니다.", reason)
 
 
 def limit_evidence(evidence: Sequence[EvidenceChunk], max_chars: int) -> list[EvidenceChunk]:
@@ -189,9 +200,8 @@ class LearningContentService:
         subtopic_id, attempt_id = int(request.subtopic_id), int(source_attempt_id)
         try:
             prepared = await self.results.is_prepared(subtopic_id)
-        except Exception as error:
-            logger.exception("소주제 준비 상태 조회 실패 subtopicId=%s", request.subtopic_id)
-            raise LearningContentError.unavailable(STORAGE_FAILED_REASON) from error
+        except (DatabaseError, OSError) as error:
+            raise self._storage_error("소주제 준비 상태 조회", request.subtopic_id, error) from error
 
         content = None if prepared else await self.generate(request, source_attempt_id)
         if content is not None and not _is_playable(content):
@@ -199,11 +209,19 @@ class LearningContentService:
 
         try:
             return await self.results.save_content(subtopic_id, attempt_id, content)
-        except AttemptMismatchError:
-            raise
-        except Exception as error:
-            logger.exception("학습 콘텐츠 저장 실패 subtopicId=%s", request.subtopic_id)
-            raise LearningContentError.unavailable(STORAGE_FAILED_REASON) from error
+        except (DatabaseError, OSError) as error:
+            raise self._storage_error("학습 콘텐츠 저장", request.subtopic_id, error) from error
+
+    @staticmethod
+    def _storage_error(action: str, subtopic_id: str, error: DatabaseError | OSError) -> LearningContentError:
+        """일시 장애는 503, 다시 시도해도 실패할 제약 위반·데이터 오류는 500으로 나눈다."""
+        # 제약 위반 메시지에는 저장하려던 문항 내용이 들어 있어, 오류 종류와 제약 이름만 남긴다.
+        constraint = error.diag.constraint_name if isinstance(error, DatabaseError) else None
+        logger.error("%s 실패 subtopicId=%s error=%s constraint=%s",
+                     action, subtopic_id, type(error).__name__, constraint)
+        if isinstance(error, TRANSIENT_STORAGE_ERRORS):
+            return LearningContentError.unavailable(STORAGE_FAILED_REASON)
+        return LearningContentError.internal(STORAGE_REJECTED_REASON)
 
     async def generate(self, request: SubtopicContentRequest, source_attempt_id: str) -> SubtopicContent:
         # ---------- 1) 근거 원문·개념 정보 조회 ----------
