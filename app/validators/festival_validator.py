@@ -220,8 +220,9 @@ def validate_speed_bell(
     existing: Sequence[SpeedBellPair] = (),
 ) -> list[SpeedBellPair]:
     valid: list[SpeedBellPair] = []
+    # 동일 질문·정답이 일치(true)/불일치(false)로 모순 출제되지 않도록 is_match를 제외하고 중복 검사한다.
     seen = {
-        (_normalize(pair.question), _normalize(pair.answer), pair.is_match)
+        (_normalize(pair.question), _normalize(pair.answer))
         for pair in existing
     }
     for item in items:
@@ -236,7 +237,7 @@ def validate_speed_bell(
         sources = context.sources(item.locator_ids)
         if not sources:
             continue
-        pair_key = (q_key, a_key, item.is_match)
+        pair_key = (q_key, a_key)
         if pair_key in seen:
             continue
         seen.add(pair_key)
@@ -258,6 +259,9 @@ def validate_word_puzzle(
             continue
         template_key = _normalize(item.template)
         if not template_key or len(item.template) > MAX_TEMPLATE_LENGTH or template_key in seen:
+            continue
+        # 워드 퍼즐 템플릿은 정확히 두 빈칸([빈칸1], [빈칸2])을 모두 포함해야 한다.
+        if item.template.count("[빈칸1]") != 1 or item.template.count("[빈칸2]") != 1:
             continue
         if len(item.chips) < 2:
             continue

@@ -151,3 +151,16 @@ async def test_speed_bell_missing_mismatch_side_raises_422():
         await service.generate(req)
     assert exc.value.status_code == 422
     assert exc.value.business_code == "AI_INPUT_UNPROCESSABLE"
+
+
+@pytest.mark.anyio
+async def test_supplement_503_is_propagated_when_no_valid_items_collected():
+    empty_first = json.dumps({"problems": []})
+    llm = SequencedLlm([empty_first, TimeoutError("llm down")])
+    service = FestivalContentService(llm, _repo(), supplement_rounds=2)
+    req = FestivalContentRequest(gameId="game-1", year=1, eventType="PINPOINT", subtopicIds=["topic-1"])
+
+    with pytest.raises(FestivalContentError) as exc:
+        await service.generate(req)
+    assert exc.value.status_code == 503
+    assert exc.value.business_code == "AI_SERVICE_UNAVAILABLE"

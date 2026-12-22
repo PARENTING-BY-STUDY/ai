@@ -147,6 +147,8 @@ def test_validate_and_fill_speed_bell_balances_match_and_mismatch():
         {
             "pairs": [
                 {"question": "Q1", "answer": "A1", "is_match": True, "locator_ids": ["loc-1"]},
+                # 동일 질문·정답인데 is_match만 다른 모순 쌍 → 차단되어야 함
+                {"question": "Q1", "answer": "A1", "is_match": False, "locator_ids": ["loc-1"]},
                 {"question": "Q2", "answer": "A2", "is_match": False, "locator_ids": ["loc-2"]},
                 {"question": "Q3", "answer": "A3", "is_match": None, "locator_ids": ["loc-1"]},
             ]
@@ -156,6 +158,7 @@ def test_validate_and_fill_speed_bell_balances_match_and_mismatch():
     parsed = parse_festival_output(FestivalEventType.SPEED_BELL, raw)
     valid = validate_speed_bell(parsed.pairs, _ctx())
     assert len(valid) == 2
+    assert [(p.question, p.is_match) for p in valid] == [("Q1", True), ("Q2", False)]
 
     filled = fill_speed_bell(valid, target_total=10, target_match=5)
     assert len(filled) == 10
@@ -170,6 +173,14 @@ def test_validate_and_fill_word_puzzle_requires_distinct_answer_chips():
     raw = json.dumps(
         {
             "problems": [
+                {
+                    # 빈칸 표식 누락 → 탈락
+                    "template": "빈칸이 없는 일반 문장이다.",
+                    "chips": [{"chip_id": "c-1", "text": "A"}, {"chip_id": "c-2", "text": "B"}],
+                    "correct_blank1_chip_id": "c-1",
+                    "correct_blank2_chip_id": "c-2",
+                    "locator_ids": ["loc-1"],
+                },
                 {
                     # 두 빈칸 정답이 같음 → 탈락
                     "template": "[빈칸1]과 [빈칸2]",

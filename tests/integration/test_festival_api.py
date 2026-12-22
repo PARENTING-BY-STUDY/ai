@@ -196,6 +196,19 @@ def test_wrong_token_is_401(api):
     assert _error_code(response) == "SERVICE_AUTH_FAILED"
 
 
+def test_missing_auth_header_is_401(api):
+    response = api.post(URL, json=BASE_BODY)
+    assert response.status_code == 401
+    assert _error_code(response) == "SERVICE_AUTH_FAILED"
+
+
+def test_repeated_format_error_is_503(api):
+    api.use_llm_output("not a json")
+    response = api.post(URL, headers=HEADERS, json=BASE_BODY)
+    assert response.status_code == 503
+    assert _error_code(response) == "AI_SERVICE_UNAVAILABLE"
+
+
 def test_no_evidence_is_422(api):
     response = api.post(URL, headers=HEADERS, json=BASE_BODY | {"subtopicIds": ["topic-missing"]})
     assert response.status_code == 422

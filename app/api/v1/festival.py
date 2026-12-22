@@ -75,7 +75,7 @@ def get_festival_service(request: Request) -> FestivalContentService:
     if llm is None:
         raise FestivalContentError.unavailable()
     if contexts is None:
-        if state.postgres is None or state.neo4j is None:
+        if getattr(state, "postgres", None) is None or getattr(state, "neo4j", None) is None:
             raise FestivalContentError.unavailable()
         contexts = DbFestivalContextRepository(
             partial(asynccontextmanager(get_postgres), request),

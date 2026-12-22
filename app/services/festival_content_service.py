@@ -204,6 +204,7 @@ class FestivalContentService:
         fallback_terms: Sequence[BingoFallbackTerm],
     ) -> SpeedBingoContent:
         valid: list[SpeedBingoTerm] = validate_speed_bingo(initial_items, validation)
+        last_error: FestivalContentError | None = None
         for round_no in range(1, self.supplement_rounds + 1):
             missing = SPEED_BINGO_TERM_COUNT - len(valid)
             if missing <= 0:
@@ -218,13 +219,16 @@ class FestivalContentService:
             )
             try:
                 extra = await self._ask(FestivalEventType.SPEED_BINGO, prompt)
-            except FestivalContentError:
+            except FestivalContentError as error:
                 logger.warning("스피드 빙고 보충 생성 중단(%d회째)", round_no)
+                last_error = error
                 break
             valid.extend(validate_speed_bingo(extra.terms, validation, existing=valid))
 
         filled = fill_speed_bingo(valid, fallback_terms, target=SPEED_BINGO_TERM_COUNT)
         if len(filled) < SPEED_BINGO_TERM_COUNT:
+            if last_error is not None:
+                raise last_error
             raise FestivalContentError.unprocessable()
         return SpeedBingoContent(terms=filled)
 
@@ -237,6 +241,7 @@ class FestivalContentService:
         validation: FestivalValidationContext,
     ) -> PinpointContent:
         valid: list[PinpointProblem] = validate_pinpoint(initial_items, validation)
+        last_error: FestivalContentError | None = None
         for round_no in range(1, self.supplement_rounds + 1):
             missing = PINPOINT_PROBLEM_COUNT - len(valid)
             if missing <= 0:
@@ -251,13 +256,16 @@ class FestivalContentService:
             )
             try:
                 extra = await self._ask(FestivalEventType.PINPOINT, prompt)
-            except FestivalContentError:
+            except FestivalContentError as error:
                 logger.warning("핀포인트 보충 생성 중단(%d회째)", round_no)
+                last_error = error
                 break
             valid.extend(validate_pinpoint(extra.problems, validation, existing=valid))
 
         filled = fill_pinpoint(valid, target=PINPOINT_PROBLEM_COUNT)
         if len(filled) < PINPOINT_PROBLEM_COUNT:
+            if last_error is not None:
+                raise last_error
             raise FestivalContentError.unprocessable()
         return PinpointContent(problems=filled)
 
@@ -271,6 +279,7 @@ class FestivalContentService:
     ) -> SpeedBellContent:
         valid: list[SpeedBellPair] = validate_speed_bell(initial_items, validation)
         target_mismatch = SPEED_BELL_PAIR_COUNT - SPEED_BELL_MATCH_COUNT
+        last_error: FestivalContentError | None = None
         for round_no in range(1, self.supplement_rounds + 1):
             match_count = sum(1 for pair in valid if pair.is_match)
             mismatch_count = len(valid) - match_count
@@ -288,8 +297,9 @@ class FestivalContentService:
             )
             try:
                 extra = await self._ask(FestivalEventType.SPEED_BELL, prompt)
-            except FestivalContentError:
+            except FestivalContentError as error:
                 logger.warning("스피드벨 보충 생성 중단(%d회째)", round_no)
+                last_error = error
                 break
             valid.extend(validate_speed_bell(extra.pairs, validation, existing=valid))
 
@@ -299,6 +309,8 @@ class FestivalContentService:
             target_match=SPEED_BELL_MATCH_COUNT,
         )
         if len(filled) < SPEED_BELL_PAIR_COUNT:
+            if last_error is not None:
+                raise last_error
             raise FestivalContentError.unprocessable()
         return SpeedBellContent(pairs=filled)
 
@@ -311,6 +323,7 @@ class FestivalContentService:
         validation: FestivalValidationContext,
     ) -> WordPuzzleContent:
         valid: list[WordPuzzleProblem] = validate_word_puzzle(initial_items, validation)
+        last_error: FestivalContentError | None = None
         for round_no in range(1, self.supplement_rounds + 1):
             missing = WORD_PUZZLE_PROBLEM_COUNT - len(valid)
             if missing <= 0:
@@ -325,12 +338,15 @@ class FestivalContentService:
             )
             try:
                 extra = await self._ask(FestivalEventType.WORD_PUZZLE, prompt)
-            except FestivalContentError:
+            except FestivalContentError as error:
                 logger.warning("워드 퍼즐 보충 생성 중단(%d회째)", round_no)
+                last_error = error
                 break
             valid.extend(validate_word_puzzle(extra.problems, validation, existing=valid))
 
         filled = fill_word_puzzle(valid, target=WORD_PUZZLE_PROBLEM_COUNT)
         if len(filled) < WORD_PUZZLE_PROBLEM_COUNT:
+            if last_error is not None:
+                raise last_error
             raise FestivalContentError.unprocessable()
         return WordPuzzleContent(problems=filled)
