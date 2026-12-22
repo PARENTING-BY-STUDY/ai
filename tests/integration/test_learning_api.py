@@ -103,6 +103,15 @@ def test_invalid_input_is_400(api, body):
     assert _error(response) == "INVALID_INPUT"
 
 
+@pytest.mark.parametrize(("length", "status"), [(100, 200), (101, 400)])
+def test_concept_ref_accepts_longest_saved_concept_key(api, length, status):
+    # AI-API-002가 저장하는 개념 키는 최대 100자다. 저장된 개념은 모두 요청할 수 있어야 한다.
+    ref = "가" * length
+    api.use_llm_output(LLM_OUTPUT.replace("concept-1", ref))
+    response = api.post(URL, headers=HEADERS, json=BODY | {"conceptRefs": [ref]})
+    assert response.status_code == status
+
+
 def test_missing_attempt_header_is_400(api):
     response = api.post(URL, headers={"Authorization": f"Bearer {TOKEN}"}, json=BODY)
     assert response.status_code == 400

@@ -87,6 +87,10 @@ def _clean_ids(values: list[str]) -> list[str]:
 IdText = Annotated[str, Field(min_length=1, max_length=64)]
 
 
+# 개념 ID는 AI-API-002가 개념 이름으로 만든 키다. 그쪽에서 저장하는 최대 길이(100자)와 같아야 한다.
+ConceptRefText = Annotated[str, Field(min_length=1, max_length=100)]
+
+
 class SubtopicContentRequest(CamelModel):
     """POST /internal/ai/v1/subtopic-content-generations 요청 본문."""
 
@@ -95,7 +99,7 @@ class SubtopicContentRequest(CamelModel):
     # 이 목록 밖의 자료는 근거로 쓰지 않는다(AGENTS.md: 허용 범위를 넓히지 않는다).
     document_ids: list[IdText] = Field(min_length=1, max_length=20, examples=[["50"]])
     # 소주제에 속한 개념 ID. 커리큘럼(DOC-API-013)이 소주제당 2~4개로 정하지만 여유를 둔다.
-    concept_refs: list[IdText] = Field(min_length=1, max_length=20, examples=[["concept-1"]])
+    concept_refs: list[ConceptRefText] = Field(min_length=1, max_length=20, examples=[["concept-1"]])
 
     @field_validator("subtopic_id")
     @classmethod
