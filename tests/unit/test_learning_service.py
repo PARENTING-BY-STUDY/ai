@@ -15,6 +15,7 @@ from app.prompts.learning.generation import (
     build_ox_verification_prompt,
     build_regeneration_prompt,
 )
+from app.repositories.learning_content_repository import InMemoryLearningContentRepository
 from app.repositories.learning_context_repository import (
     ConceptContext,
     EvidenceChunk,
@@ -27,7 +28,7 @@ from app.services.learning_content_service import (
     limit_evidence,
 )
 
-REQUEST = SubtopicContentRequest(subtopic_id="topic-1", document_ids=["50"], concept_refs=["concept-1"])
+REQUEST = SubtopicContentRequest(subtopic_id="1", document_ids=["50"], concept_refs=["concept-1"])
 
 
 class FakeLlm:
@@ -75,8 +76,9 @@ class FakeVerifier:
         return json.dumps({"results": results})
 
 
-def make(llm, contexts, *, ox_verifier=None, **options) -> LearningContentService:
-    return LearningContentService(llm, contexts, ox_verifier=ox_verifier or FakeVerifier(), **options)
+def make(llm, contexts, *, results=None, ox_verifier=None, **options) -> LearningContentService:
+    results = results or InMemoryLearningContentRepository()
+    return LearningContentService(llm, contexts, results, ox_verifier=ox_verifier or FakeVerifier(), **options)
 
 
 def repo(extra_documents: bool = False):
@@ -141,7 +143,7 @@ def test_happy_path_returns_spec_shape():
                           [subjective("엽록체를 정의하세요.")]))
     result = run(make(llm, repo())).model_dump()
 
-    assert result["subtopicId"] == "topic-1"
+    assert result["subtopicId"] == "1"
     assert result["noteChapter"]["blocks"][0]["blockRef"] == "block-1"
     assert set(result["questions"]) == {"TIMER_OX", "MULTIPLE_CHOICE", "SUBJECTIVE"}
     assert result["questions"]["TIMER_OX"][0]["sources"] == [{"documentId": "50", "locatorId": "loc-1", "locator": "p.3"}]
@@ -203,7 +205,7 @@ def test_llm_failure_is_503():
 
 
 def test_no_evidence_is_422():
-    request = SubtopicContentRequest(subtopic_id="topic-1", document_ids=["77"], concept_refs=["concept-1"])
+    request = SubtopicContentRequest(subtopic_id="1", document_ids=["77"], concept_refs=["concept-1"])
     llm = FakeLlm()
     with pytest.raises(LearningContentError) as error:
         run(make(llm, repo()), request)

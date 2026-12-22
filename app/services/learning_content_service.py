@@ -1,33 +1,41 @@
 """AI-API-003 · 소주제 학습 콘텐츠 생성 처리 순서
 
-1. 근거 원문·개념 정보 조회 (지금은 메모리 구현, 이후 PostgreSQL·Neo4j)
+0. 접수 전 검사(validate_request): 소주제·시도·개념이 맞지 않으면 400. 통과하면 202로 접수하고 아래는 백그라운드에서 실행
+1. 근거 원문·개념 정보 조회 (이미 저장된 소주제면 생성을 건너뛴다)
 2. LLM 1회 호출로 정리 노트 장 + 세 유형 문항 생성 (형식 오류면 1번 다시 묻기)
 3. 노트 칸 검증 → 0칸이면 422
 4. 문항 검증 → O/X는 정답을 근거 원문과 대조(LLM 판정 1회)
    → 근거 누락·형식 불량·정답 불일치 문항만 유형별로 최대 3회 재생성·재검증 (DEC-AI-003)
 5. 끝내 실패한 문항은 빼고, 유형별 최대 10문항으로 자른다 → 문항이 0개면 422
-6. 응답
+6. 활동을 하나도 편성할 수 없으면 422, 아니면 노트·문항 저장. 자료의 모든 소주제가 저장됐을 때만 시도를 완료로 기록
+
+접수 뒤의 422·500·503은 HTTP 응답이 아니라 처리 시도의 failure_code로 남는다.
 
 [재시도·폴백 정리 (DOC-API-004)]
 | 상황                              | 이 서비스의 처리                     | 결과                                    |
-| LLM 호출 실패(시간 초과·네트워크) | 첫 생성: 재시도하지 않음             | 503 → Spring이 같은 X-Source-Attempt-Id로 최대 3회 재시도 |
+| LLM 호출 실패(시간 초과·네트워크) | 첫 생성: 재시도하지 않음             | 503 → Spring이 새 시도로 최대 3회 재시도 |
 | LLM JSON 형식 오류                | 1번만 다시 묻기                      | 또 틀리면 503                           |
 | 일부 항목만 JSON 형식이 틀림      | 그 항목만 버림(응답 전체는 유지)     | 문항이면 재생성 대상                    |
-| 일부 문항 근거 누락·형식 불량     | 그 문항만 재생성, 최대 3회           | 끝내 실패한 문항은 제외하고 200         |
-| O/X 정답이 원문과 불일치·불확정   | 그 문항만 재생성, 최대 3회           | 끝내 실패한 문항은 제외하고 200         |
+| 일부 문항 근거 누락·형식 불량     | 그 문항만 재생성, 최대 3회           | 끝내 실패한 문항은 제외하고 저장        |
+| O/X 정답이 원문과 불일치·불확정   | 그 문항만 재생성, 최대 3회           | 끝내 실패한 문항은 제외하고 저장        |
 | 첫 O/X 정답 검증 LLM 호출 실패    | 재시도하지 않음                      | 503 (검증 안 된 O/X는 내보내지 않음)    |
-| 재생성·재검증 중 LLM 호출 실패    | 재생성을 멈추고 통과한 문항만 사용   | 200 (문항이 0개면 422)                  |
+| 재생성·재검증 중 LLM 호출 실패    | 재생성을 멈추고 통과한 문항만 사용   | 저장 (문항이 0개면 422)                 |
 | 노트 칸 0개 또는 문항 0개         | -                                    | 422 AI_INPUT_UNPROCESSABLE(근거 부족)   |
+| DB 연결 끊김·시간 초과            | 재시도하지 않음                      | 503                                     |
+| DB 제약 위반·데이터 형식 오류     | 재시도하지 않음                      | 500 INTERNAL_SERVER_ERROR               |
 문항 재생성 3회는 한 요청 안의 한도이고, Spring의 3회 재시도는 요청 단위 한도로 따로 센다.
 
 [SHA-256 재사용]
 요청에는 파일 원본·해시가 없고 documentIds가 이미 공통 자료 번호다.
-같은 파일의 검증 완료 결과 재사용은 Spring이 업로드 때 판단해 이 API 호출을 건너뛰는 방식으로 본다(팀 확인 중).
+같은 파일의 결과 재사용은 Spring이 업로드 때 판단해 이 API를 호출하지 않는다.
+기준은 소주제 존재 여부가 아니라 콘텐츠 생성(CONTENT_GENERATION) 단계의 완료가 반영됐는지(applied_at)다.
 """
 
 from collections.abc import Sequence
 from typing import Protocol
 
+from psycopg import Error as DatabaseError
+from psycopg import InterfaceError, OperationalError
 from pydantic import BaseModel
 
 from app.core.logging import logger
@@ -38,6 +46,7 @@ from app.prompts.learning.generation import (
     build_ox_verification_prompt,
     build_regeneration_prompt,
 )
+from app.repositories.learning_content_repository import LearningContentRepository
 from app.repositories.learning_context_repository import (
     ConceptContext,
     EvidenceChunk,
@@ -52,8 +61,8 @@ from app.schemas.learning import (
     NoteBlock,
     NoteChapter,
     QuestionKind,
+    SubtopicContent,
     SubtopicContentRequest,
-    SubtopicContentResponse,
 )
 from app.validators.learning_validator import (
     LlmOutputFormatError,
@@ -66,6 +75,17 @@ from app.validators.learning_validator import (
     validate_note,
     validate_questions,
 )
+
+
+# 활동 한 칸을 채우는 최소 문항 수(DOC-009 S3-1). Spring의 완료 검사와 같아야 한다.
+MIN_OX = MIN_CHOICES = 3
+MIN_SUBJECTIVE = 1
+
+STORAGE_FAILED_REASON = "학습 콘텐츠 저장소 처리에 실패했습니다."
+STORAGE_REJECTED_REASON = "학습 콘텐츠가 저장 규칙에 맞지 않습니다."
+
+# 다시 시도하면 풀릴 수 있는 저장소 장애. 연결 풀 대기 초과(PoolTimeout)와 교착도 OperationalError에 속한다.
+TRANSIENT_STORAGE_ERRORS = (OperationalError, InterfaceError, OSError)
 
 
 class TextGenerator(Protocol):
@@ -81,20 +101,30 @@ class TextGenerator(Protocol):
 class LearningContentError(Exception):
     """명세의 오류 응답 하나에 대응한다. 라우터가 { statusCode, businessCode, message }로 바꾼다."""
 
-    def __init__(self, status_code: int, business_code: str, message: str):
+    def __init__(self, status_code: int, business_code: str, message: str, reason: str | None = None):
         super().__init__(business_code)
         self.status_code = status_code
         self.business_code = business_code
         self.message = message
+        # 실패 기록(failure_reason)에 남길 사유. 사용자 원문이 섞이지 않게 정해 둔 문구만 쓴다.
+        self.reason = reason or message
 
     # 명세(AI-API-003 오류 응답 표)의 메시지를 그대로 쓴다.
+    @classmethod
+    def invalid_input(cls):
+        return cls(400, "INVALID_INPUT", "입력값을 확인해 주세요.")
+
     @classmethod
     def unprocessable(cls):
         return cls(422, "AI_INPUT_UNPROCESSABLE", "AI가 처리할 수 없는 입력입니다.")
 
     @classmethod
-    def unavailable(cls):
-        return cls(503, "AI_SERVICE_UNAVAILABLE", "AI 응답을 받지 못했습니다. 잠시 후 다시 시도해 주세요.")
+    def unavailable(cls, reason: str | None = None):
+        return cls(503, "AI_SERVICE_UNAVAILABLE", "AI 응답을 받지 못했습니다. 잠시 후 다시 시도해 주세요.", reason)
+
+    @classmethod
+    def internal(cls, reason: str | None = None):
+        return cls(500, "INTERNAL_SERVER_ERROR", "서버 내부 오류가 발생했습니다.", reason)
 
 
 def limit_evidence(evidence: Sequence[EvidenceChunk], max_chars: int) -> list[EvidenceChunk]:
@@ -113,11 +143,25 @@ def limit_evidence(evidence: Sequence[EvidenceChunk], max_chars: int) -> list[Ev
     return kept
 
 
+def _is_playable(content: SubtopicContent) -> bool:
+    """한 활동이라도 한 칸을 채울 수 있으면 True.
+
+    저장하면 재시도 때 다시 만들지 않으므로, Spring의 완료 검사를 통과하지 못할 결과는 저장하지 않는다.
+    """
+    questions = content.questions
+    return (
+        len(questions.timer_ox) >= MIN_OX
+        or len(questions.multiple_choice) >= MIN_CHOICES
+        or len(questions.subjective) >= MIN_SUBJECTIVE
+    )
+
+
 class LearningContentService:
     def __init__(
         self,
         llm: TextGenerator,
         contexts: LearningContextRepository,
+        results: LearningContentRepository,
         *,
         max_questions_per_kind: int = MAX_QUESTIONS_PER_KIND,
         regeneration_rounds: int = 3,
@@ -127,6 +171,7 @@ class LearningContentService:
     ):
         self.llm = llm
         self.contexts = contexts
+        self.results = results
         # O/X 정답 검증에 쓰는 LLM. 따로 주지 않으면 생성과 같은 클라이언트를 쓴다(테스트는 가짜를 넣는다).
         self.ox_verifier = ox_verifier or llm
         self.max_questions_per_kind = max_questions_per_kind
@@ -136,7 +181,49 @@ class LearningContentService:
         self.format_retries = format_retries
         self.max_evidence_chars = max_evidence_chars
 
-    async def generate(self, request: SubtopicContentRequest, source_attempt_id: str) -> SubtopicContentResponse:
+    async def validate_request(self, request: SubtopicContentRequest, source_attempt_id: str) -> SubtopicContentRequest:
+        """접수 전 검사. 통과하면 근거 자료를 소주제의 자료로 좁힌 요청을 돌려준다."""
+        try:
+            source_id = await self.results.find_source_id(
+                int(request.subtopic_id), int(source_attempt_id), request.concept_refs
+            )
+        except Exception as error:
+            logger.exception("접수 전 조회 실패 subtopicId=%s", request.subtopic_id)
+            raise LearningContentError.unavailable() from error
+        if source_id is None or str(source_id) not in request.document_ids:
+            raise LearningContentError.invalid_input()
+        # 노트와 문항에는 소주제와 같은 자료의 근거만 연결할 수 있다. (ERD 24·34)
+        return request.model_copy(update={"document_ids": [str(source_id)]})
+
+    async def create_content(self, request: SubtopicContentRequest, source_attempt_id: str) -> bool:
+        """콘텐츠를 만들어 저장한다. 이번 저장으로 자료 전체가 끝났으면 True."""
+        subtopic_id, attempt_id = int(request.subtopic_id), int(source_attempt_id)
+        try:
+            prepared = await self.results.is_prepared(subtopic_id)
+        except (DatabaseError, OSError) as error:
+            raise self._storage_error("소주제 준비 상태 조회", request.subtopic_id, error) from error
+
+        content = None if prepared else await self.generate(request, source_attempt_id)
+        if content is not None and not _is_playable(content):
+            raise LearningContentError.unprocessable()
+
+        try:
+            return await self.results.save_content(subtopic_id, attempt_id, content)
+        except (DatabaseError, OSError) as error:
+            raise self._storage_error("학습 콘텐츠 저장", request.subtopic_id, error) from error
+
+    @staticmethod
+    def _storage_error(action: str, subtopic_id: str, error: DatabaseError | OSError) -> LearningContentError:
+        """일시 장애는 503, 다시 시도해도 실패할 제약 위반·데이터 오류는 500으로 나눈다."""
+        # 제약 위반 메시지에는 저장하려던 문항 내용이 들어 있어, 오류 종류와 제약 이름만 남긴다.
+        constraint = error.diag.constraint_name if isinstance(error, DatabaseError) else None
+        logger.error("%s 실패 subtopicId=%s error=%s constraint=%s",
+                     action, subtopic_id, type(error).__name__, constraint)
+        if isinstance(error, TRANSIENT_STORAGE_ERRORS):
+            return LearningContentError.unavailable(STORAGE_FAILED_REASON)
+        return LearningContentError.internal(STORAGE_REJECTED_REASON)
+
+    async def generate(self, request: SubtopicContentRequest, source_attempt_id: str) -> SubtopicContent:
         # ---------- 1) 근거 원문·개념 정보 조회 ----------
         try:
             evidence = await self.contexts.find_evidence(request.document_ids, request.concept_refs)
@@ -190,7 +277,7 @@ class LearningContentService:
             "학습 콘텐츠 생성 완료 subtopicId=%s attempt=%s prompt=%s blocks=%d stats=%s",
             request.subtopic_id, source_attempt_id, PROMPT_VERSION, len(blocks), stats,
         )
-        return SubtopicContentResponse(
+        return SubtopicContent(
             subtopic_id=request.subtopic_id,
             note_chapter=NoteChapter(blocks=blocks),
             questions=GeneratedQuestions(
