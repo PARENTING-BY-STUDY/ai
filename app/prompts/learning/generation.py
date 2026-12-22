@@ -108,6 +108,11 @@ def _escape(text: str) -> str:
     return _SECTION_TAG.sub("&lt;", text)
 
 
+def _escape_attribute(text: str) -> str:
+    # 속성값은 따옴표로도 일찍 닫힐 수 있어 구역 태그와 함께 바꾼다.
+    return _escape(text).replace('"', "&quot;")
+
+
 def _format_concepts(concepts: Sequence[ConceptContext], concept_refs: Sequence[str]) -> str:
     """개념 정보를 JSON 한 줄씩으로 만든다. 그래프에 없는 개념도 ID는 보여 준다."""
     # 서로 다른 자료의 동명 개념은 정의와 조건이 다를 수 있어 자료별로 한 줄씩 유지한다.
@@ -140,8 +145,10 @@ def _format_concepts(concepts: Sequence[ConceptContext], concept_refs: Sequence[
 
 def _format_evidence(evidence: Sequence[EvidenceChunk]) -> str:
     # 위치 ID와 사람이 읽는 위치를 함께 보여 주고, 본문은 구역 태그만 바꿔 원문 그대로 넣는다.
+    # PDF가 아닌 자료는 사람이 읽는 위치에 문서 제목이 들어가므로 본문처럼 자료에서 온 값으로 다룬다.
     return "\n\n".join(
-        f'<원문 자료="{chunk.document_id}" 위치="{chunk.locator_id}" 쪽="{chunk.locator}">\n{_escape(chunk.content)}\n</원문>'
+        f'<원문 자료="{chunk.document_id}" 위치="{chunk.locator_id}" 쪽="{_escape_attribute(chunk.locator)}">\n'
+        f"{_escape(chunk.content)}\n</원문>"
         for chunk in evidence
     )
 
