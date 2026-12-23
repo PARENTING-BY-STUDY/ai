@@ -15,8 +15,8 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr = SecretStr("")
     openai_model: str = "gpt-6-luna"
     openai_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh"] = "none"
-    openai_max_output_tokens: int = Field(4096, gt=0)
-    openai_timeout_seconds: float = Field(30, gt=0)
+    openai_max_output_tokens: int = Field(8192, gt=0)
+    openai_timeout_seconds: float = Field(60, gt=0)
     openai_embedding_model: str = "text-embedding-3-small"
     openai_embedding_dimensions: int = Field(1536, gt=0)
 
