@@ -243,3 +243,77 @@ def test_graph_scope_violation_never_expands_foreign_chunks(api):
     assert response.status_code == 200
     api[3].find_chunks.assert_not_awaited()
     assert "잘못된 개념" not in api[1].generate.await_args.args[0]
+
+
+@pytest.mark.parametrize("question,content", [
+    ("간디의 비폭력 운동은 뭐야?", "간디는 비폭력 저항 운동을 전개했다."),
+    ("노트북의 저장 장치 역할은 뭐야?", "노트북의 저장 장치는 데이터를 저장한다."),
+])
+def test_study_allows_educational_context_with_forbidden_words(api, question, content):
+    api[3].find_similar.return_value = [ChatChunk("50", "1", "10", "p.3", content)]
+    api[3].find_graph_facts.return_value = []
+    api[1].generate.return_value = model_output(
+        answer=content, citations=[{"chunk_id": "1", "quote": content}],
+    )
+    response = post(api, study_payload(question=question))
+    assert response.status_code == 200
+    assert response.json()["answer"] == content
+    assert response.json()["sources"][0]["chunkId"] == "1"
+    assert "학습 목적과 원문 근거" in api[1].generate.await_args.args[0]
+
+
+def test_study_still_honors_model_redirect(api):
+    api[1].generate.return_value = model_output(outcome="REDIRECT", citations=[])
+    response = post(api, study_payload(question="폭력적인 이야기를 해줘"))
+    assert response.status_code == 200
+    assert response.json()["sources"] == []
+    assert "마을" in response.json()["answer"]
+
+
+def test_citation_ignores_whitespace_and_punctuation(api):
+    content = '광합성에는\n“빛”이 필요하다.'
+    api[3].find_similar.return_value = [ChatChunk("50", "1", "10", "p.3", content)]
+    api[3].find_graph_facts.return_value = []
+    api[1].generate.return_value = model_output(citations=[
+        {"chunk_id": "1", "quote": '광합성에는 "빛" 이 필요하다!'},
+    ])
+    response = post(api, study_payload())
+    assert response.status_code == 200
+    assert response.json()["sources"][0]["chunkId"] == "1"
+
+
+def test_citation_with_only_punctuation_is_invalid(api):
+    api[1].generate.return_value = model_output(citations=[
+        {"chunk_id": "1", "quote": " … 、 「 」 "},
+    ])
+    response = post(api, study_payload())
+    assert response.status_code == 200
+    assert response.json()["sources"] == []
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_absent_or_null_recent_records_are_empty(api, missing):
+    payload = daily_payload(recentRecords=None)
+    if missing:
+        payload.pop("recentRecords")
+    api[1].generate.return_value = model_output(citations=[])
+    response = post(api, payload)
+    assert response.status_code == 200
+    assert '"recentRecords": []' in api[1].generate.await_args.args[0]
+
+
+def test_actual_fake_mode_returns_study_response_without_search(monkeypatch):
+    for name in ("DATABASE_URL", "NEO4J_URI", "OPENAI_API_KEY"):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv("AI_SERVICE_TOKEN", TOKEN)
+    monkeypatch.setenv("FAKE_LLM", "true")
+    monkeypatch.setenv("FAKE_LLM_DELAY_SECONDS", "0")
+    with TestClient(app) as client:
+        response = client.post(URL, json=study_payload(), headers=HEADERS)
+        assert response.status_code == 200
+        assert response.json() == {"answer": "개발용 모의 응답입니다.", "sources": []}
+        assert client.app.state.embedding_client is None
+        empty = client.post(URL, json=study_payload(documentIds=[]), headers=HEADERS)
+        assert empty.status_code == 200
+        assert empty.json()["sources"] == []
+        assert "모르겠어" in empty.json()["answer"]

@@ -64,16 +64,17 @@ class ChatService:
         self.fake_llm = fake_llm
 
     async def respond(self, request: ChatRequest) -> ChatResponse:
-        if is_forbidden(request.question):
-            return ChatResponse(answer=_REDIRECT[request.emotion], sources=[])
-
         study = request.topic_card == "STUDY"
+        # 공부 질문의 금지 화제 여부는 원문과 질문의 맥락으로 판단한다.
+        if not study and is_forbidden(request.question):
+            return ChatResponse(answer=_REDIRECT[request.emotion], sources=[])
+        # 빈 허용 자료는 전체 조회가 아니다. (DEC-AI-008)
+        if study and not request.document_ids:
+            return ChatResponse(answer=_UNKNOWN[request.emotion], sources=[])
+
         chunks: list[ChatChunk] = []
         facts: list[GraphFact] = []
-        if study:
-            # 빈 허용 자료는 전체 조회가 아니다. (DEC-AI-008)
-            if not request.document_ids:
-                return ChatResponse(answer=_UNKNOWN[request.emotion], sources=[])
+        if study and not self.fake_llm:
             if self.llm is None or self.embedder is None or self.repository is None:
                 raise ChatError.unavailable()
             chunks, facts = await self._retrieve(request)
@@ -84,7 +85,7 @@ class ChatService:
             raise ChatError.unavailable()
         try:
             raw = await self.llm.generate(build_chat_prompt(request, chunks, facts))
-            if self.fake_llm and not study and raw == "개발용 모의 응답입니다.":
+            if self.fake_llm and raw == "개발용 모의 응답입니다.":
                 return ChatResponse(answer=raw, sources=[])
             output = parse_chat_output(raw)
         except Exception as exc:
@@ -94,7 +95,7 @@ class ChatService:
 
         if output.outcome == "UNPROCESSABLE":
             raise ChatError.unprocessable()
-        if output.outcome == "REDIRECT" or is_forbidden(output.answer):
+        if output.outcome == "REDIRECT" or (not study and is_forbidden(output.answer)):
             return ChatResponse(answer=_REDIRECT[request.emotion], sources=[])
         if output.outcome == "UNKNOWN":
             return ChatResponse(answer=_UNKNOWN[request.emotion], sources=[])

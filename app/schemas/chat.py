@@ -29,6 +29,11 @@ class ChatRequest(CamelModel):
     game_month: GameMonth | None = None
     recent_records: list[RecentRecord] = Field(default_factory=list, max_length=5)
 
+    @field_validator("recent_records", mode="before")
+    @classmethod
+    def normalize_recent_records(cls, value):
+        return [] if value is None else value
+
     @field_validator("document_ids")
     @classmethod
     def validate_document_ids(cls, values: list[str]) -> list[str]:

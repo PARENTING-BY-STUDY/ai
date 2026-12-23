@@ -11,8 +11,8 @@ from app.repositories.chat_context_repository import ChatChunk
 from app.schemas.chat import ChatSource
 
 _FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL | re.IGNORECASE)
-# 직접적인 명시 금지 화제는 모델 출력에 의존하기 전에 차단한다.
-# 그 밖의 인물·브랜드·시대상 판별은 프롬프트의 REDIRECT 분기에서 처리한다.
+# 일상 대화의 명시 금지 화제를 차단한다.
+# 학습 질문은 프롬프트에서 질문의 목적과 원문 근거를 함께 판단한다.
 _FORBIDDEN = re.compile(
     r"연애|성관계|성인물|(?<![가-힣])야한(?:\s|$)|성적\s*(?:화제|내용|행위)|폭력|살인|"
     r"스마트폰|휴대폰|아이폰|아이패드|노트북|유튜브|넷플릭스|틱톡|"
@@ -53,6 +53,14 @@ def parse_chat_output(raw: str) -> ModelChatOutput:
     return output
 
 
+def _normalize_quote(text: str) -> str:
+    """줄바꿈과 문장부호 차이를 제외하고 원문 문자 순서를 비교한다."""
+    return "".join(
+        char for char in unicodedata.normalize("NFKC", text)
+        if not char.isspace() and not unicodedata.category(char).startswith("P")
+    )
+
+
 def validate_citations(
     citations: list[ModelCitation], chunks: list[ChatChunk], allowed: set[str],
 ) -> list[ChatSource]:
@@ -61,8 +69,8 @@ def validate_citations(
     sources = {}
     for citation in citations:
         chunk = by_id.get(citation.chunk_id)
-        quote = " ".join(citation.quote.split())
-        if chunk is None or not quote or quote not in " ".join(chunk.content.split()):
+        quote = _normalize_quote(citation.quote)
+        if chunk is None or not quote or quote not in _normalize_quote(chunk.content):
             # 일부 인용에 문제가 있어도 전체 학습 답변을 안전하게 근거 없음으로 처리한다.
             return []
         sources[chunk.chunk_id] = ChatSource(

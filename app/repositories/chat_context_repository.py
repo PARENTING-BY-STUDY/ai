@@ -55,12 +55,15 @@ LIMIT %s
 """
 
 _GRAPH = """
-UNWIND $seeds AS seed
+UNWIND range(0, size($seeds) - 1) AS seedRank
+WITH $seeds[seedRank] AS seed, seedRank
 MATCH (d:Document)-[:HAS_CONCEPT]->(c:Concept)-[:EVIDENCED_BY]->(ch:Chunk)
 WHERE d.documentId IN $documents AND d.documentId = seed.documentId
   AND c.documentId = d.documentId AND toString(ch.chunkId) = seed.chunkId
-WITH DISTINCT d, c
-ORDER BY d.documentId, c.key
+WITH d, c, min(seedRank) AS seedRank
+WITH d, c, seedRank,
+     EXISTS { MATCH (c)-[:HAS_CONDITION|HAS_EXCEPTION]->(:Rule) } AS hasRule
+ORDER BY seedRank, hasRule DESC, d.documentId, c.key
 LIMIT 12
 CALL (d, c) {
     MATCH (c)-[:EVIDENCED_BY]->(e:Chunk)
@@ -76,8 +79,11 @@ CALL (d, c) {
     RETURN type(r) AS kind, c.name AS source, rule.text AS target,
            coalesce(rule.chunkIds, []) AS chunks
 }
-RETURN DISTINCT d.documentId AS document, kind, source, target, chunks
-ORDER BY document, kind, source, target
+WITH d.documentId AS document, kind, source, target, chunks, min(seedRank) AS seedRank
+RETURN document, kind, source, target, chunks
+ORDER BY seedRank,
+         CASE kind WHEN 'HAS_EXCEPTION' THEN 0 WHEN 'HAS_CONDITION' THEN 1 ELSE 2 END,
+         document, kind, source, target
 LIMIT 24
 """
 

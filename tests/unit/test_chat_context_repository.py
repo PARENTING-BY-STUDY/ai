@@ -90,3 +90,12 @@ def test_graph_filters_seeds_returned_documents_and_invalid_chunk_ids():
         assert "other.documentId = d.documentId" in session.run.await_args.args[0]
 
     asyncio.run(run())
+
+
+def test_graph_limits_follow_vector_rank_and_prefer_rules():
+    from app.repositories.chat_context_repository import _GRAPH
+
+    # Cypher가 이름순으로 자르기 전에 벡터 검색 순위와 조건·예외를 적용한다.
+    assert "min(seedRank) AS seedRank" in _GRAPH
+    assert _GRAPH.index("ORDER BY seedRank, hasRule DESC") < _GRAPH.index("LIMIT 12")
+    assert _GRAPH.index("WHEN 'HAS_EXCEPTION' THEN 0") < _GRAPH.index("LIMIT 24")
