@@ -5,6 +5,8 @@
    → PostgreSQL tbl_source_chunk / tbl_source_locator (AI-API-001이 저장)
 2. 개념 정보: 소주제 개념(conceptRefs)의 이름·정의, 혼동 개념, 적용 조건·예외
    → Neo4j (AI-API-002가 저장). 타이머 O/X 함정 문장의 재료가 된다(기획서 6-1).
+3. 여러 단계 떨어진 개념: 소주제 개념에서 관계를 2~3번 따라가야 닿는 개념과 그 경로
+   → Neo4j. 심화 문제의 재료가 된다(기획서 6-2).
 
 DB 구현은 AI-API-002의 개념 키와 청크 ID로 원문을 찾는다.
 메모리 구현은 고정 데이터를 사용하는 테스트 전용이다.
@@ -42,6 +44,16 @@ class ConceptContext:
     document_id: str | None = None
 
 
+@dataclass(frozen=True)
+class ConceptPath:
+    """소주제 개념에서 여러 단계 떨어진 개념까지의 경로 1개. 심화 문제의 재료다. (기획서 6-2)"""
+
+    concept_id: str  # 출발점인 소주제 개념
+    related_ids: tuple[str, ...]  # 경로에서 만나는 개념 ID(출발 개념 제외). 원문 근거를 찾을 때 쓴다.
+    definitions: dict[str, str]  # { 개념 이름: 정의 }. 경로 순서대로이며 출발 개념을 포함한다.
+    steps: tuple[tuple[str, str, str], ...]  # (출발 개념 이름, 관계, 도착 개념 이름)
+
+
 class LearningContextRepository(Protocol):
     """서비스는 이 인터페이스에만 의존한다. 테스트에서는 메모리 구현으로 바꿔 끼운다."""
 
@@ -61,6 +73,10 @@ class LearningContextRepository(Protocol):
         """요청한 개념의 정보를 돌려준다. 그래프에 없는 개념은 빠질 수 있다."""
         ...
 
+    async def find_paths(self, document_ids: Sequence[str], concept_refs: Sequence[str]) -> list[ConceptPath]:
+        """소주제 개념에서 여러 단계 떨어진 개념까지의 경로를 돌려준다. 허용된 같은 자료 안에서만 찾는다."""
+        ...
+
 
 _CONCEPTS = """
 MATCH (d:Document)-[:HAS_CONCEPT]->(c:Concept)-[:EVIDENCED_BY]->(ch:Chunk)
@@ -75,6 +91,23 @@ RETURN toString(c.documentId) AS document, c.key AS key, c.name AS name,
        collect(DISTINCT CASE WHEN type(r) = 'HAS_CONDITION' THEN rule.text END) AS conditions,
        collect(DISTINCT CASE WHEN type(r) = 'HAS_EXCEPTION' THEN rule.text END) AS exceptions
 ORDER BY document, key
+"""
+
+# 관계를 2~3번 따라가야 닿는 개념을 찾는다. 바로 이어진 개념은 기본 문제에서 이미 쓰므로 뺀다. (기획서 6-2)
+# 경로의 모든 개념이 같은 자료여야 한다. 도착 개념마다 가장 짧은 경로 1개, 출발 개념마다 최대 3개만 쓴다.
+_PATHS = """
+MATCH path = (c:Concept)-[:PREREQUISITE_OF|BROADER_THAN|CONFUSED_WITH*2..3]-(far:Concept)
+WHERE toString(c.documentId) IN $documents AND c.key IN $refs AND far <> c
+  AND all(n IN nodes(path) WHERE n.documentId = c.documentId)
+  AND NOT (c)-[:PREREQUISITE_OF|BROADER_THAN|CONFUSED_WITH]-(far)
+WITH c, far, path ORDER BY length(path), [n IN nodes(path) | n.key]
+WITH c, far, collect(path)[0] AS path
+ORDER BY c.documentId, c.key, length(path), far.key
+WITH c, collect(path)[..3] AS paths
+UNWIND paths AS path
+RETURN c.key AS key,
+       [n IN nodes(path) | {key: n.key, name: n.name, definition: n.definition}] AS concepts,
+       [r IN relationships(path) | [startNode(r).name, type(r), endNode(r).name]] AS steps
 """
 
 # 자료와 청크를 쌍으로 대조한다. 같은 위치의 여러 청크는 하나로 합쳐 locator_id 중복을 막는다.
@@ -150,6 +183,21 @@ class DbLearningContextRepository:
             for row in rows
         ]
 
+    async def find_paths(self, document_ids: Sequence[str], concept_refs: Sequence[str]) -> list[ConceptPath]:
+        if not document_ids or not concept_refs:
+            return []
+        async with self._session() as session:
+            result = await session.run(_PATHS, documents=list(document_ids), refs=list(concept_refs))
+            return [
+                ConceptPath(
+                    row["key"],
+                    tuple(node["key"] for node in row["concepts"] if node["key"] != row["key"]),
+                    {node["name"] or "": node["definition"] or "" for node in row["concepts"]},
+                    tuple(tuple(step) for step in row["steps"]),
+                )
+                async for row in result
+            ]
+
 
 class InMemoryLearningContextRepository:
     """DB 없이 개발·테스트할 때 쓰는 메모리 구현(명세의 고정 JSON 대체용)."""
@@ -159,7 +207,9 @@ class InMemoryLearningContextRepository:
         evidence: Sequence[EvidenceChunk] = (),
         concepts: Sequence[ConceptContext] = (),
         concept_locators: dict[str, Sequence[str]] | None = None,
+        paths: Sequence[ConceptPath] = (),
     ):
+        self._paths = list(paths)
         self._evidence = list(evidence)
         self._concepts = list(concepts)
         # { conceptId: [locatorId, ...] } 개념이 설명된 원문 위치. 없으면 허용된 자료의 원문 전체를 쓴다.
@@ -186,3 +236,6 @@ class InMemoryLearningContextRepository:
             concept for ref in concept_refs for concept in self._concepts
             if concept.concept_id == ref and (concept.document_id is None or concept.document_id in document_ids)
         ]
+
+    async def find_paths(self, document_ids: Sequence[str], concept_refs: Sequence[str]) -> list[ConceptPath]:
+        return [path for path in self._paths if document_ids and path.concept_id in concept_refs]

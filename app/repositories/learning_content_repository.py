@@ -12,7 +12,15 @@ from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
 from app.repositories.source_repository import COMPLETED, FAILED, PROCESSING, AttemptMismatchError
-from app.schemas.learning import GeneratedQuestions, NoteBlock, SourceRef, SubtopicContent
+from app.schemas.learning import (
+    GeneratedQuestions,
+    MultipleChoiceQuestion,
+    NoteBlock,
+    OxQuestion,
+    SourceRef,
+    SubjectiveQuestion,
+    SubtopicContent,
+)
 
 # 이 저장소가 결과를 기록하는 처리 단계
 CONTENT_STAGE = "CONTENT_GENERATION"
@@ -104,8 +112,8 @@ GROUP BY c.locator_id
 _INSERT_QUESTION = """
 INSERT INTO public.tbl_question
     (subtopic_id, concept_keys, question_kind, prompt, hint_block_id,
-     truth_answer, subjective_kind, model_answer, grading_criteria, keywords)
-VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+     truth_answer, subjective_kind, model_answer, grading_criteria, keywords, base_question_id)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 RETURNING question_id
 """
 
@@ -205,28 +213,36 @@ class DbLearningContentRepository:
     async def _insert_questions(
         self, conn, subtopic_id: int, questions: GeneratedQuestions, blocks: dict[str, int]
     ) -> None:
-        # 유형 코드는 API 명세와 ERD 32의 이름이 달라 저장할 때 바꾼다.
-        for question in questions.timer_ox:
-            await self._insert_question(conn, subtopic_id, "TIMED_OX", question, blocks, truth=question.answer)
-        for question in questions.multiple_choice:
-            question_id = await self._insert_question(conn, subtopic_id, "MULTIPLE_CHOICE", question, blocks)
-            for no, option in enumerate(question.options, start=1):
-                await conn.execute(_INSERT_OPTION, (question_id, no, option.text, option.is_correct))
-        for question in questions.subjective:
-            grading = question.grading_data
-            await self._insert_question(
-                conn, subtopic_id, "WRITTEN_ANSWER", question, blocks,
-                subjective=(question.type.value, grading.reference_answer, grading.grading_criteria, grading.keywords),
-            )
+        for question in (*questions.timer_ox, *questions.multiple_choice, *questions.subjective):
+            question_id = await self._insert_question(conn, subtopic_id, question, blocks)
+            if question.advanced is not None:
+                # 심화 문제는 원문항 번호를 base_question_id로 남긴다. (ERD-04)
+                await self._insert_question(conn, subtopic_id, question.advanced, blocks, question_id)
 
     async def _insert_question(
-        self, conn, subtopic_id, kind, question, blocks, *, truth=None, subjective=(None, None, None, None)
+        self,
+        conn,
+        subtopic_id: int,
+        question: OxQuestion | MultipleChoiceQuestion | SubjectiveQuestion,
+        blocks: dict[str, int],
+        base_question_id: int | None = None,
     ) -> int:
+        # 유형 코드는 API 명세와 ERD 32의 이름이 달라 저장할 때 바꾼다.
+        truth, subjective, options = None, (None, None, None, None), []
+        if isinstance(question, OxQuestion):
+            kind, truth = "TIMED_OX", question.answer
+        elif isinstance(question, MultipleChoiceQuestion):
+            kind, options = "MULTIPLE_CHOICE", question.options
+        else:
+            kind, grading = "WRITTEN_ANSWER", question.grading_data
+            subjective = (question.type.value, grading.reference_answer, grading.grading_criteria, grading.keywords)
         cursor = await conn.execute(_INSERT_QUESTION, (
             subtopic_id, question.concept_refs, kind, question.prompt, blocks[question.note_block_ref],
-            truth, *subjective,
+            truth, *subjective, base_question_id,
         ))
         (question_id,) = await cursor.fetchone()
+        for no, option in enumerate(options, start=1):
+            await conn.execute(_INSERT_OPTION, (question_id, no, option.text, option.is_correct))
         await conn.execute(_INSERT_QUESTION_EVIDENCE, (question_id, _locator_ids(question.sources)))
         return question_id
 

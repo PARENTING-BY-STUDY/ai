@@ -7,7 +7,11 @@
 4. 문항 검증 → O/X는 정답을 근거 원문과 대조(LLM 판정 1회)
    → 근거 누락·형식 불량·정답 불일치 문항만 유형별로 최대 3회 재생성·재검증 (DEC-AI-003)
 5. 끝내 실패한 문항은 빼고, 유형별 최대 10문항으로 자른다 → 문항이 0개면 422
-6. 활동을 하나도 편성할 수 없으면 422, 아니면 노트·문항 저장. 자료의 모든 소주제가 저장됐을 때만 시도를 완료로 기록
+6. 활동을 하나도 편성할 수 없으면 422
+7. 통과한 기본 문제마다 같은 유형·같은 개념의 심화 문제 1개 생성(유형별 LLM 1회, 유형끼리는 동시에).
+   Neo4j에서 여러 단계 떨어진 개념 관계를 찾아 재료로 쓴다(기획서 6-2). 없으면 조건·예외·혼동 개념으로 만든다.
+   → 기본 문제와 같은 검증을 거치고, 빠진 것만 최대 3회 다시 만든다. 끝내 실패하면 그 심화 문제만 뺀다 (ERD-04)
+8. 노트·문항·심화 문제 저장. 자료의 모든 소주제가 저장됐을 때만 시도를 완료로 기록
 
 접수 뒤의 422·500·503은 HTTP 응답이 아니라 처리 시도의 failure_code로 남는다.
 
@@ -20,6 +24,7 @@
 | O/X 정답이 원문과 불일치·불확정   | 그 문항만 재생성, 최대 3회           | 끝내 실패한 문항은 제외하고 저장        |
 | 첫 O/X 정답 검증 LLM 호출 실패    | 재시도하지 않음                      | 503 (검증 안 된 O/X는 내보내지 않음)    |
 | 재생성·재검증 중 LLM 호출 실패    | 재생성을 멈추고 통과한 문항만 사용   | 저장 (문항이 0개면 422)                 |
+| 심화 문제 생성·검증 실패          | 통과한 심화 문제만 사용              | 저장 (기본 문제는 모두 유지)            |
 | 노트 칸 0개 또는 문항 0개         | -                                    | 422 AI_INPUT_UNPROCESSABLE(근거 부족)   |
 | DB 연결 끊김·시간 초과            | 재시도하지 않음                      | 503                                     |
 | DB 제약 위반·데이터 형식 오류     | 재시도하지 않음                      | 500 INTERNAL_SERVER_ERROR               |
@@ -31,6 +36,7 @@
 기준은 소주제 존재 여부가 아니라 콘텐츠 생성(CONTENT_GENERATION) 단계의 완료가 반영됐는지(applied_at)다.
 """
 
+import asyncio
 from collections.abc import Sequence
 from typing import Protocol
 
@@ -42,6 +48,7 @@ from app.core.logging import logger
 from app.prompts.learning.generation import (
     PROMPT_VERSION,
     RETRY_SUFFIX,
+    build_advanced_prompt,
     build_generation_prompt,
     build_ox_verification_prompt,
     build_regeneration_prompt,
@@ -49,12 +56,14 @@ from app.prompts.learning.generation import (
 from app.repositories.learning_content_repository import LearningContentRepository
 from app.repositories.learning_context_repository import (
     ConceptContext,
+    ConceptPath,
     EvidenceChunk,
     LearningContextRepository,
 )
 from app.schemas.learning import (
     MAX_QUESTIONS_PER_KIND,
     GeneratedQuestions,
+    LlmAdvancedOutput,
     LlmContentOutput,
     LlmQuestion,
     LlmRegenerationOutput,
@@ -69,9 +78,11 @@ from app.validators.learning_validator import (
     QuestionCheck,
     ValidationContext,
     apply_ox_verdicts,
+    parse_advanced_output,
     parse_content_output,
     parse_ox_verification_output,
     parse_regeneration_output,
+    validate_advanced,
     validate_note,
     validate_questions,
 )
@@ -168,6 +179,7 @@ class LearningContentService:
         format_retries: int = 1,
         max_evidence_chars: int = 20_000,
         ox_verifier: TextGenerator | None = None,
+        with_advanced: bool = True,
     ):
         self.llm = llm
         self.contexts = contexts
@@ -180,6 +192,8 @@ class LearningContentService:
         # 형식 오류 시 추가로 다시 묻는 횟수. 너무 늘리면 Spring 재시도와 겹쳐 비용만 커진다.
         self.format_retries = format_retries
         self.max_evidence_chars = max_evidence_chars
+        # False면 심화 문제 없이 기본 문제만 만든다.
+        self.with_advanced = with_advanced
 
     async def validate_request(self, request: SubtopicContentRequest, source_attempt_id: str) -> SubtopicContentRequest:
         """접수 전 검사. 통과하면 근거 자료를 소주제의 자료로 좁힌 요청을 돌려준다."""
@@ -272,12 +286,7 @@ class LearningContentService:
         if not any(questions.values()):
             raise LearningContentError.unprocessable()
 
-        # 사용자 원문·문항 내용은 남기지 않고 개수만 기록한다.
-        logger.info(
-            "학습 콘텐츠 생성 완료 subtopicId=%s attempt=%s prompt=%s blocks=%d stats=%s",
-            request.subtopic_id, source_attempt_id, PROMPT_VERSION, len(blocks), stats,
-        )
-        return SubtopicContent(
+        content = SubtopicContent(
             subtopic_id=request.subtopic_id,
             note_chapter=NoteChapter(blocks=blocks),
             questions=GeneratedQuestions(
@@ -286,6 +295,24 @@ class LearningContentService:
                 subjective=questions[QuestionKind.SUBJECTIVE],
             ),
         )
+
+        # ---------- 6) 심화 문제 ----------
+        # 저장하지 않을 결과(422)에는 유료 호출을 더 하지 않는다. 유형끼리는 서로 기다리지 않게 함께 부른다.
+        if self.with_advanced and _is_playable(content):
+            paths, evidence = await self._find_advanced_material(request, evidence)
+            context = ValidationContext.build(evidence, request.concept_refs).with_blocks(blocks)
+            counts = await asyncio.gather(*(
+                self._add_advanced(kind, items, blocks, concepts, request.concept_refs, evidence, context, paths)
+                for kind, items in questions.items()
+            ))
+            stats |= {f"{kind.value}_advanced": count for kind, count in zip(questions, counts, strict=True)}
+
+        # 사용자 원문·문항 내용은 남기지 않고 개수만 기록한다.
+        logger.info(
+            "학습 콘텐츠 생성 완료 subtopicId=%s attempt=%s prompt=%s blocks=%d stats=%s",
+            request.subtopic_id, source_attempt_id, PROMPT_VERSION, len(blocks), stats,
+        )
+        return content
 
     async def _validate(
         self,
@@ -372,3 +399,65 @@ class LearningContentService:
             need -= len(new)
             reasons = [text for reason, text in check.rejected if reason.regenerate] or reasons
         return added, max(need, 0)
+
+    async def _find_advanced_material(
+        self, request: SubtopicContentRequest, evidence: list[EvidenceChunk]
+    ) -> tuple[list[ConceptPath], list[EvidenceChunk]]:
+        """여러 단계 떨어진 개념의 경로와, 그 개념의 원문까지 더한 근거를 돌려준다. (기획서 6-2)
+
+        조회에 실패해도 기본 문제는 저장해야 하므로 경로 없이 진행한다.
+        """
+        try:
+            paths = await self.contexts.find_paths(request.document_ids, request.concept_refs)
+            related = list(dict.fromkeys(ref for path in paths for ref in path.related_ids))
+            extra = await self.contexts.find_evidence(request.document_ids, related) if related else []
+        except Exception:
+            logger.exception("심화 문제 개념 관계 조회 실패 subtopicId=%s", request.subtopic_id)
+            return [], evidence
+        known = {chunk.locator_id for chunk in evidence}
+        allowed = set(request.document_ids)
+        extra = [c for c in extra if c.document_id in allowed and c.content.strip() and c.locator_id not in known]
+        # 소주제 근거를 앞에 두어, 길이 제한에 걸리면 추가한 근거부터 빠지게 한다.
+        return paths, limit_evidence([*evidence, *extra], self.max_evidence_chars)
+
+    async def _add_advanced(
+        self,
+        kind: QuestionKind,
+        questions: Sequence[BaseModel],
+        blocks: list[NoteBlock],
+        concepts: Sequence[ConceptContext],
+        concept_refs: Sequence[str],
+        evidence: Sequence[EvidenceChunk],
+        context: ValidationContext,
+        paths: Sequence[ConceptPath],
+    ) -> int:
+        """기본 문제마다 심화 문제를 1개씩 만들어 advanced에 채우고, 채운 개수를 돌려준다. (ERD-04)
+
+        처음 1번에 더해 빠진 것만 최대 regeneration_rounds번 다시 만든다. 심화 문제 때문에 기본 문제를 버리지 않는다.
+        """
+        missing = dict(enumerate(questions))
+        advanced: list[BaseModel] = []
+        reasons: list[str] = []
+        for round_no in range(self.regeneration_rounds + 1):
+            if not missing:
+                break
+            existing = [*questions, *advanced]
+            prompt = build_advanced_prompt(
+                kind, missing, reasons, blocks, [q.prompt for q in existing], concepts, concept_refs, evidence, paths,
+            )
+            try:
+                output: LlmAdvancedOutput = await self._ask(prompt, parse_advanced_output)
+                accepted, reasons = validate_advanced(kind, output.questions, missing, context, existing)
+                if kind is QuestionKind.TIMER_OX and accepted:
+                    check = QuestionCheck(valid=list(accepted.values()))
+                    await self._verify_ox_answers(check, context)
+                    accepted = {index: q for index, q in accepted.items() if q in check.valid}
+                    reasons += [text for _, text in check.rejected]
+            except LearningContentError:
+                # LLM이 응답하지 않으면 더 시도하지 않고 지금까지 통과한 심화 문제만 쓴다.
+                logger.warning("%s 심화 문제 생성 중단(%d회째)", kind.value, round_no + 1)
+                break
+            for index, question in accepted.items():
+                missing.pop(index).advanced = question
+                advanced.append(question)
+        return len(advanced)

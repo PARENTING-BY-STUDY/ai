@@ -11,11 +11,13 @@
 3. apply_ox_verdicts(): O/X 문장을 근거 원문과 대조한 판정(별도 LLM 호출 결과)으로 정답을 확인한다.
    AI-API-003 비고 "O/X는 문장의 참·거짓이 원문 근거로 확정되는지 확인". 정답 O ⇔ SUPPORTED, X ⇔ REFUTED.
    맞지 않거나 원문으로 확정할 수 없으면(UNCERTAIN) ANSWER_MISMATCH로 버리고 재생성 대상으로 둔다.
+
+심화 문제는 validate_advanced()가 2단계와 같은 검사에 더해 원문항 번호와 개념이 맞는지 확인한다.
 """
 
 import json
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -25,6 +27,8 @@ from app.repositories.learning_context_repository import EvidenceChunk
 from app.schemas.learning import (
     ChoiceOption,
     GradingData,
+    LlmAdvancedOutput,
+    LlmAdvancedQuestion,
     LlmContentOutput,
     LlmNoteBlock,
     LlmOxVerificationOutput,
@@ -138,6 +142,13 @@ def parse_content_output(raw: str) -> LlmContentOutput:
 def parse_regeneration_output(raw: str) -> LlmRegenerationOutput:
     try:
         return LlmRegenerationOutput.model_validate(_load_json(raw))
+    except ValidationError as error:
+        raise LlmOutputFormatError(f"형식 오류 {error.error_count()}건") from error
+
+
+def parse_advanced_output(raw: str) -> LlmAdvancedOutput:
+    try:
+        return LlmAdvancedOutput.model_validate(_load_json(raw))
     except ValidationError as error:
         raise LlmOutputFormatError(f"형식 오류 {error.error_count()}건") from error
 
@@ -296,6 +307,37 @@ def validate_questions(
         seen.add(key)
         check.valid.append(converted)
     return check
+
+
+def validate_advanced(
+    kind: QuestionKind,
+    items: Sequence[LlmAdvancedQuestion],
+    bases: Mapping[int, BaseModel],
+    context: ValidationContext,
+    existing: Sequence[BaseModel],
+) -> tuple[dict[int, BaseModel], list[str]]:
+    """심화 문제를 검사해 ({ 원문항 번호: 심화 문제 }, 버린 사유)를 돌려준다.
+
+    bases: 아직 심화 문제가 없는 원문항. 이 번호 밖이거나 이미 채운 번호의 문항은 버린다(원문항당 1개).
+    existing: 같은 유형의 기본 문제와 이미 통과한 심화 문제. 같은 문장이 반복되는지 확인한다.
+    """
+    accepted: dict[int, BaseModel] = {}
+    reasons: list[str] = []
+    for item in items:
+        base = bases.get(item.base_index)
+        if base is None or item.base_index in accepted:
+            reasons.append("원문항 번호(base_index)가 없거나 맞지 않습니다.")
+            continue
+        check = validate_questions(kind, [item], context, [*existing, *accepted.values()])
+        if not check.valid:
+            reasons += [text for _, text in check.rejected]
+            continue
+        question = check.valid[0]
+        if not set(question.concept_refs) <= set(base.concept_refs):
+            reasons.append("원문항에 없는 개념을 묻습니다.")
+            continue
+        accepted[item.base_index] = question
+    return accepted, reasons
 
 
 # O/X 정답이 원문과 맞지 않을 때 재생성 프롬프트에 보여 줄 사유

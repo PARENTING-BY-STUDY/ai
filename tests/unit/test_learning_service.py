@@ -76,9 +76,11 @@ class FakeVerifier:
         return json.dumps({"results": results})
 
 
-def make(llm, contexts, *, results=None, ox_verifier=None, **options) -> LearningContentService:
+def make(llm, contexts, *, results=None, ox_verifier=None, with_advanced=False, **options) -> LearningContentService:
+    # 기본 문제 테스트는 심화 문제를 끄고 호출 횟수를 확인한다. 심화 문제는 test_learning_advanced.py에서 다룬다.
     results = results or InMemoryLearningContentRepository()
-    return LearningContentService(llm, contexts, results, ox_verifier=ox_verifier or FakeVerifier(), **options)
+    return LearningContentService(llm, contexts, results, ox_verifier=ox_verifier or FakeVerifier(),
+                                  with_advanced=with_advanced, **options)
 
 
 def repo(extra_documents: bool = False):

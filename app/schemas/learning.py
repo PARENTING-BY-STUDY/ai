@@ -148,6 +148,8 @@ class OxQuestion(_QuestionBase):
     """타이머 O/X. answer가 true면 O, false면 X."""
 
     answer: bool
+    # 같은 개념을 묻는 심화 문제. 원문항당 최대 1개이고, 만들지 못했으면 None이다. (ERD-04)
+    advanced: OxQuestion | None = None
 
 
 class ChoiceOption(CamelModel):
@@ -159,6 +161,7 @@ class MultipleChoiceQuestion(_QuestionBase):
     """4지선다. 보기 4개 중 정답 1개."""
 
     options: list[ChoiceOption]
+    advanced: MultipleChoiceQuestion | None = None
 
 
 class GradingData(CamelModel):
@@ -172,6 +175,7 @@ class GradingData(CamelModel):
 class SubjectiveQuestion(_QuestionBase):
     type: SubjectiveType
     grading_data: GradingData
+    advanced: SubjectiveQuestion | None = None
 
 
 class GeneratedQuestions(CamelModel):
@@ -239,8 +243,19 @@ def _none_to_list(value: Any) -> Any:
     return [] if value is None else value
 
 
+def _to_index(value: Any) -> Any:
+    # false/true가 0/1번 항목으로 연결되는 것을 막는다. (AI-API-003)
+    if value is None or type(value) is int:
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        return value
+    raise ValueError("번호는 0 이상의 정수여야 합니다.")
+
+
 StrList = Annotated[list[str], BeforeValidator(_to_str_list)]
 LooseStr = Annotated[str, BeforeValidator(_to_str)]
+# 프롬프트에 적어 준 항목 번호. 음수나 정수가 아닌 값은 그 항목만 malformed가 된다.
+ItemIndex = Annotated[int | None, Field(ge=0), BeforeValidator(_to_index)]
 
 
 class _LlmModel(BaseModel):
@@ -337,6 +352,17 @@ class LlmRegenerationOutput(_LlmModel):
     questions: Annotated[list[LlmQuestion], _lenient_items(LlmQuestion)] = Field(default_factory=list)
 
 
+class LlmAdvancedQuestion(LlmQuestion):
+    # 어느 원문항의 심화 문제인지 가리키는 번호. 프롬프트에 보여 준 번호와 같아야 한다.
+    base_index: ItemIndex = None
+
+
+class LlmAdvancedOutput(_LlmModel):
+    """심화 문제 생성 호출에서 LLM이 돌려주는 JSON. 한 번에 한 유형만 만든다."""
+
+    questions: Annotated[list[LlmAdvancedQuestion], _lenient_items(LlmAdvancedQuestion)] = Field(default_factory=list)
+
+
 class OxVerdict(StrEnum):
     """O/X 문장을 근거 원문과 대조한 판정. 정답 true ⇔ SUPPORTED, false ⇔ REFUTED (AI-API-003 비고)."""
 
@@ -346,18 +372,8 @@ class OxVerdict(StrEnum):
 
 
 class LlmOxVerdict(_LlmModel):
-    index: int | None = Field(default=None, ge=0)
+    index: ItemIndex = None
     verdict: LooseStr = ""
-
-    @field_validator("index", mode="before")
-    @classmethod
-    def validate_index(cls, value: Any) -> int | str | None:
-        # false/true가 0/1번 문항의 근거 판정으로 연결되는 것을 막는다. (AI-API-003)
-        if value is None or type(value) is int:
-            return value
-        if isinstance(value, str) and value.isascii() and value.isdecimal():
-            return value
-        raise ValueError("문장 번호는 0 이상의 정수여야 합니다.")
 
 
 class LlmOxVerificationOutput(_LlmModel):
