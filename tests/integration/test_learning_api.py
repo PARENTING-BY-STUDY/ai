@@ -202,7 +202,10 @@ def test_learning_database_path(api, monkeypatch, scenario, failure):
     ]
     if scenario not in ("outside", "empty"):
         graph.__aiter__.return_value.append(row)
-    session.run = AsyncMock(return_value=graph)
+    paths = MagicMock()
+    paths.__aiter__.return_value = []
+    # 개념 정보 조회 다음의 두 번째 조회는 심화 문제용 개념 경로다. 결과가 없어도 기본 문제는 저장한다.
+    session.run = AsyncMock(side_effect=[graph, paths])
     cursor = MagicMock()
     cursor.__aiter__.return_value = [(50, 42, 3, None, None, None, None, "광합성은 핵에서 일어나지 않는다.")]
     if scenario == "blank_heading":
@@ -223,14 +226,14 @@ def test_learning_database_path(api, monkeypatch, scenario, failure):
     llm = AsyncMock()
     llm.generate.side_effect = [
         json.dumps(output), json.dumps({"results": verdicts}),
-        *[json.dumps({"questions": []}) for _ in range(3)],
+        *[json.dumps({"questions": []}) for _ in range(4)],
     ]
     monkeypatch.setattr(app.state, "llm_client", llm)
     response = api.post(URL, headers=HEADERS, json=BODY)
     assert response.status_code == 202
     assert (results.failure and results.failure[0]) == failure
-    session.run.assert_awaited_once()
-    assert session.run.await_args.kwargs == {"documents": ["50"], "refs": ["concept-1"]}
+    assert session.run.await_count == (2 if scenario in ("ok", "blank_heading") else 1)
+    assert all(call.kwargs == {"documents": ["50"], "refs": ["concept-1"]} for call in session.run.await_args_list)
     if scenario in ("outside", "empty"):
         conn.execute.assert_not_awaited()
     else:

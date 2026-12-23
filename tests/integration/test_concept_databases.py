@@ -14,7 +14,14 @@ from neo4j import AsyncGraphDatabase
 from psycopg import AsyncConnection, OperationalError
 from psycopg.errors import LockNotAvailable
 
-from app.ontology.concept_graph import ConceptGraph, ConceptNode, ConceptRule, RuleKind
+from app.ontology.concept_graph import (
+    ConceptGraph,
+    ConceptNode,
+    ConceptRelation,
+    ConceptRule,
+    RelationType,
+    RuleKind,
+)
 from app.ontology.source_units import SourceUnit
 from app.ontology.unit_candidates import analyze_units
 from app.repositories.chunk_repository import PostgresChunkRepository
@@ -48,6 +55,28 @@ def test_extract_replace_rollback_and_read_evidence():
         factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
         with asyncio.Runner(loop_factory=factory) as runner:
             runner.run(_verify(pg, bolt, password))
+
+
+async def _verify_paths(graphs, driver):
+    """심화 문제에 쓸 여러 단계 떨어진 개념을 같은 자료 안에서만 찾는다. (AI-API-003, 기획서 6-2)"""
+    def graph(document, *links):
+        keys = dict.fromkeys(key for source, _, target in links for key in (source, target))
+        return ConceptGraph(document, "1", tuple(ConceptNode(k, k, f"{k} 정의", ("8",)) for k in keys),
+                            relations=tuple(ConceptRelation(kind, s, t, ("8",)) for s, kind, t in links))
+
+    before, broader, confused = RelationType.PREREQUISITE, RelationType.HIERARCHY, RelationType.CONFUSION
+    # a-b-c-d-e로 이어지고 a-f는 바로 이어진다. f도 b를 거쳐 갈 수 있지만 가까운 개념이라 제외한다.
+    await graphs.replace_document_graph(graph(
+        "60", ("a", before, "b"), ("c", broader, "b"), ("c", confused, "d"), ("d", before, "e"),
+        ("a", before, "f"), ("b", before, "f")))
+    await graphs.replace_document_graph(graph("61", ("a", before, "b"), ("b", before, "z")))
+    context = DbLearningContextRepository(None, driver.session)
+    paths = await context.find_paths(["60"], ["a"])
+    assert [(p.concept_id, p.related_ids) for p in paths] == [("a", ("b", "c")), ("a", ("b", "c", "d"))]
+    assert paths[0].steps == (("a", "PREREQUISITE_OF", "b"), ("c", "BROADER_THAN", "b"))
+    assert paths[0].definitions == {"a": "a 정의", "b": "b 정의", "c": "c 정의"}
+    assert await context.find_paths(["99"], ["a"]) == []
+    assert await context.find_paths([], ["a"]) == []
 
 
 async def _verify(pg, bolt, password):
@@ -101,6 +130,7 @@ async def _verify(pg, bolt, password):
         evidence, = await context.find_evidence(["50"], [node.key])
         assert (evidence.locator_id, evidence.locator, evidence.content) == ("42", "p.3", "빛과 광합성")
         assert await context.find_evidence(["51"], [node.key]) == []
+        await _verify_paths(graphs, driver)
 
         updated = ConceptGraph("50", "102", (replace(node, definition="새 정의"),))
 
