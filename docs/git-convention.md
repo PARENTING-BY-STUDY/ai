@@ -22,7 +22,7 @@
 ### 제목
 
 - 커밋 첫 줄과 같은 형식으로 작성한다. 예시는 `feat: 학습 자료 원문 분할 및 임베딩 추가`와 같다.
-- 관련 기능 ID, API ID와 명세 링크는 본문의 `명세` 항목에 적는다.
+- 관련 기능 ID와 API ID는 본문의 `명세` 항목에 적는다. Notion 링크는 넣지 않는다.
 
 ### 본문 작성 원칙
 
@@ -40,7 +40,7 @@
 - 구현하거나 수정한 내용 (1~3줄)
 
 ## 세부 내용
-- 명세: [관련 기능 ID, API ID](Notion 명세 링크)
+- 명세: 관련 기능 ID, API ID
 - 검증: 확인 방법과 결과 (예: 테스트 통과, Postman 200 확인)
 - 리뷰 요청: 특히 봐야 할 부분 (없으면 없음)
 ```
@@ -53,7 +53,7 @@
 - 청크별 원문 위치 저장
 
 ## 세부 내용
-- 명세: [DOC-002, AI-API-001](Notion 명세 링크)
+- 명세: DOC-002, AI-API-001
 - 검증: 2쪽 PDF 분할 후 모든 청크의 원문 쪽 번호 일치 확인
 - 리뷰 요청: 빈 페이지 이후 쪽 번호 처리
 ```
@@ -131,26 +131,26 @@
 
 ## 4. API별 브랜치명
 
-- 팀 결정에 따라 명세서에 담당자가 배정된 API는 MVP로, 나머지는 고도화로 분류한다.
-- 개발 단계는 명세서의 0단계(12월 17일)부터 4단계(12월 23일)까지를 따른다.
+- 고도화 API에 담당자를 배정하면 해당 담당자 표로 옮기고 `범위`는 `고도화`로 유지한다.
 - HTTP 요청 없이 서버 내부에서 처리하는 기능도 API ID별로 브랜치를 분리한다.
 - 최초 구현 시 `ACT-API-003`부터 `ACT-API-005`까지처럼 같은 URI를 사용하는 API도 ID가 다르면 브랜치를 분리한다.
-- 고도화 작업 브랜치는 MVP를 완료한 뒤 만든다.
+- 고도화 작업 브랜치는 담당자가 배정되고 MVP를 완료한 뒤 만든다.
 
 <a id="ai"></a>
 
 ### AI 서비스 담당자
 
-| API ID | 기능 | 관련 기능 ID | 담당자 |
-| --- | --- | --- | --- |
-| AI-API-001 | 학습 자료 원문 분할 및 임베딩 | DOC-002 | 권이현 |
-| AI-API-002 | 핵심 개념 및 관계 추출 | DOC-002 | 김석준 |
-| AI-API-003 | 소주제 학습 콘텐츠 생성 | DOC-004 | 김석준 |
-| AI-API-004 | 수확제 콘텐츠 생성 | FES-007 | 이규원 |
-| AI-API-005 | 챗봇 답변·근거 생성 | REL-003 | 윤지성 |
-| AI-API-006 | 자료 처리 완료 콜백 | DOC-002 | 권이현 |
-| AI-API-007 | 주관식 AI 채점 | ACT-005 | 정다미 |
-| AI-API-008 | 주관식 추가 문항 생성 | DOC-004 | 미정 |
+| API ID | 기능 | 관련 기능 ID | 범위 | 담당자 |
+| --- | --- | --- | --- | --- |
+| AI-API-001 | 학습 자료 원문 분할 및 임베딩 | DOC-002 | MVP | 권이현 |
+| AI-API-002 | 핵심 개념 및 관계 추출 | DOC-002 | MVP | 김석준 |
+| AI-API-003 | 소주제 학습 콘텐츠 생성 | DOC-004 | MVP | 김석준 |
+| AI-API-004 | 수확제 콘텐츠 생성 | FES-007 | MVP | 이규원 |
+| AI-API-005 | 챗봇 답변·근거 생성 | REL-003 | MVP | 윤지성 |
+| AI-API-006 | 자료 처리 완료 콜백 | DOC-002 | MVP | 권이현 |
+| AI-API-007 | 주관식 AI 채점 | ACT-005 | MVP | 정다미 |
+| AI-API-008 | 주관식 추가 문항 생성 | DOC-004 | 고도화 | 미정 |
+| AI-API-009 | 개념 분석 결과 조회 | DOC-003 | MVP | 권이현 |
 
 `AI-API-006`은 FastAPI가 처리 결과를 전송하고 Spring이 수신한다. 아래 표의 `feature/integration-ai-callback`은 backend의 수신 브랜치다. AI 서버의 전송 작업에는 `feature/document-callback`을 사용한다.
 
@@ -160,135 +160,136 @@
 
 #### 윤지성 · 계정·공통, 대화·생존 (15개)
 
-| API ID | 기능 | 파트 | 단계 | 저장소 | 브랜치명 |
+| API ID | 기능 | 파트 | 범위 | 저장소 | 브랜치명 |
 | --- | --- | --- | --- | --- | --- |
-| AUTH-API-007 | 인증·인가 공통 처리 | 계정·공통 | 0단계 | backend | `feature/auth-security` |
-| AUTH-API-008 | 입력값 검증 및 표준 오류 응답 | 계정·공통 | 0단계 | backend | `feature/global-error-response` |
-| AUTH-API-001 | 회원가입 | 계정·공통 | 1단계 | backend | `feature/auth-signup` |
-| AUTH-API-003 | 이메일 로그인 | 계정·공통 | 1단계 | backend | `feature/auth-login` |
-| AUTH-API-005 | 로그아웃 | 계정·공통 | 1단계 | backend | `feature/auth-logout` |
-| AUTH-API-006 | 내 진입 상태 조회 | 계정·공통 | 1단계 | backend | `feature/member-entry` |
-| CHR-API-002 | 딸 생성 | 육성·학습 | 1단계 | backend | `feature/daughter-create` |
-| CHR-API-003 | 육성 메인 조회 | 육성·학습 | 1단계 | backend | `feature/daughter-main` |
-| DBG-API-002 | 수치 주입 | 디버그 | 2단계 | backend | `feature/debug-stat-inject` |
-| REL-API-001 | 감정 상태 판정 | 대화·생존 | 2단계 | backend | `feature/relationship-emotion` |
-| REL-API-004 | 가출 판정 | 대화·생존 | 2단계 | backend | `feature/relationship-runaway-judge` |
-| AI-API-005 | 챗봇 답변·근거 생성 | AI 서비스 | 3단계 | ai | `feature/ai-chat-response` |
-| REL-API-002 | 딸 챗봇 질문 | 대화·생존 | 3단계 | backend | `feature/relationship-chat` |
-| REL-API-005 | 복귀 처리 | 대화·생존 | 3단계 | backend | `feature/relationship-runaway-return` |
-| REL-API-006 | 가출 중 다음 달 진행 | 대화·생존 | 3단계 | backend | `feature/relationship-runaway-month-advance` |
+| AUTH-API-007 | 인증·인가 공통 처리 | 계정·공통 | MVP | backend | `feature/auth-security` |
+| AUTH-API-008 | 입력값 검증 및 표준 오류 응답 | 계정·공통 | MVP | backend | `feature/global-error-response` |
+| AUTH-API-001 | 회원가입 | 계정·공통 | MVP | backend | `feature/auth-signup` |
+| AUTH-API-003 | 이메일 로그인 | 계정·공통 | MVP | backend | `feature/auth-login` |
+| AUTH-API-005 | 로그아웃 | 계정·공통 | MVP | backend | `feature/auth-logout` |
+| AUTH-API-006 | 내 진입 상태 조회 | 계정·공통 | MVP | backend | `feature/member-entry` |
+| CHR-API-002 | 딸 생성 | 육성·학습 | MVP | backend | `feature/daughter-create` |
+| CHR-API-003 | 육성 메인 조회 | 육성·학습 | MVP | backend | `feature/daughter-main` |
+| DBG-API-002 | 수치 주입 | 디버그 | MVP | backend | `feature/debug-stat-inject` |
+| REL-API-001 | 감정 상태 판정 | 대화·생존 | MVP | backend | `feature/relationship-emotion` |
+| REL-API-004 | 가출 판정 | 대화·생존 | MVP | backend | `feature/relationship-runaway-judge` |
+| AI-API-005 | 챗봇 답변·근거 생성 | AI 서비스 | MVP | ai | `feature/ai-chat-response` |
+| REL-API-002 | 딸 챗봇 질문 | 대화·생존 | MVP | backend | `feature/relationship-chat` |
+| REL-API-005 | 복귀 처리 | 대화·생존 | MVP | backend | `feature/relationship-runaway-return` |
+| REL-API-006 | 가출 중 다음 달 진행 | 대화·생존 | MVP | backend | `feature/relationship-runaway-month-advance` |
 
-#### 권이현 · 육성·학습(학습 자료), 엔딩 (12개)
+#### 권이현 · 육성·학습(학습 자료), 엔딩 (13개)
 
-| API ID | 기능 | 파트 | 단계 | 저장소 | 브랜치명 |
+| API ID | 기능 | 파트 | 범위 | 저장소 | 브랜치명 |
 | --- | --- | --- | --- | --- | --- |
-| DOC-API-001 | 과목 목록 조회 | 육성·학습 | 1단계 | backend | `feature/document-list` |
-| DOC-API-012 | 학습 자료 업로드(과목 추가) | 육성·학습 | 1단계 | backend | `feature/document-upload` |
-| DOC-API-017 | 자료 처리 상태 및 커리큘럼 조회 | 육성·학습 | 1단계 | backend | `feature/document-status` |
-| AI-API-001 | 학습 자료 원문 분할 및 임베딩 | AI 서비스 | 2단계 | ai | `feature/ai-document-indexing` |
-| AI-API-006 | 자료 처리 완료 콜백 | AI 서비스 | 2단계 | backend | `feature/integration-ai-callback` |
-| DOC-API-003 | 자료 처리 재시도 | 육성·학습 | 2단계 | backend | `feature/document-retry` |
-| DOC-API-013 | 커리큘럼 구성 및 반영 | 육성·학습 | 2단계 | backend | `feature/learning-curriculum` |
-| END-API-001 | 엔딩 판정 및 잠금 표시 | 엔딩·상점·구독 | 3단계 | backend | `feature/ending-judge` |
-| END-API-002 | 엔딩 결과 조회 | 엔딩·상점·구독 | 3단계 | backend | `feature/ending-result` |
-| FES-API-005 | 워드 퍼즐 결과 제출 | 연간 수확제 | 3단계 | backend | `feature/festival-word-puzzle-submit` |
-| FES-API-016 | 워드 퍼즐 문제 조회 | 연간 수확제 | 3단계 | backend | `feature/festival-word-puzzle` |
-| DBG-API-003 | 가출·엔딩 판정 실행 | 디버그 | 4단계 | backend | `feature/debug-judgment` |
+| DOC-API-001 | 과목 목록 조회 | 육성·학습 | MVP | backend | `feature/document-list` |
+| DOC-API-012 | 학습 자료 업로드(과목 추가) | 육성·학습 | MVP | backend | `feature/document-upload` |
+| DOC-API-017 | 자료 처리 상태 및 커리큘럼 조회 | 육성·학습 | MVP | backend | `feature/document-status` |
+| AI-API-001 | 학습 자료 원문 분할 및 임베딩 | AI 서비스 | MVP | ai | `feature/ai-document-indexing` |
+| AI-API-006 | 자료 처리 완료 콜백 | AI 서비스 | MVP | backend | `feature/integration-ai-callback` |
+| AI-API-009 | 개념 분석 결과 조회 | AI 서비스 | MVP | ai | `feature/ai-concept-graph` |
+| DOC-API-003 | 자료 처리 재시도 | 육성·학습 | MVP | backend | `feature/document-retry` |
+| DOC-API-013 | 커리큘럼 구성 및 반영 | 육성·학습 | MVP | backend | `feature/learning-curriculum` |
+| END-API-001 | 엔딩 판정 및 잠금 표시 | 엔딩·상점·구독 | MVP | backend | `feature/ending-judge` |
+| END-API-002 | 엔딩 결과 조회 | 엔딩·상점·구독 | MVP | backend | `feature/ending-result` |
+| FES-API-005 | 워드 퍼즐 결과 제출 | 연간 수확제 | MVP | backend | `feature/festival-word-puzzle-submit` |
+| FES-API-016 | 워드 퍼즐 문제 조회 | 연간 수확제 | MVP | backend | `feature/festival-word-puzzle` |
+| DBG-API-003 | 가출·엔딩 판정 실행 | 디버그 | MVP | backend | `feature/debug-judgment` |
 
-#### 김석준 · AI 서비스, 육성·학습(정리 노트) (5개)
+#### 김석준 · AI 서비스, 육성·학습(정리 노트), 플래시카드 (9개)
 
-| API ID | 기능 | 파트 | 단계 | 저장소 | 브랜치명 |
+| API ID | 기능 | 파트 | 범위 | 저장소 | 브랜치명 |
 | --- | --- | --- | --- | --- | --- |
-| AI-API-002 | 핵심 개념 및 관계 추출 | AI 서비스 | 1단계 | ai | `feature/ai-concept-extraction` |
-| AI-API-003 | 소주제 학습 콘텐츠 생성 | AI 서비스 | 2단계 | ai | `feature/ai-subtopic-content` |
-| DOC-API-014 | 소주제 첫 진입 시 노트 장 추가 | 육성·학습 | 2단계 | backend | `feature/learning-subtopic-entry` |
-| DOC-API-015 | 딸의 정리 노트 열람 | 육성·학습 | 2단계 | backend | `feature/learning-note` |
-| DOC-API-004 | AI 생성 실패 폴백 | 육성·학습 | 3단계 | backend | `feature/document-ai-fallback` |
+| AI-API-002 | 핵심 개념 및 관계 추출 | AI 서비스 | MVP | ai | `feature/ai-concept-extraction` |
+| AI-API-003 | 소주제 학습 콘텐츠 생성 | AI 서비스 | MVP | ai | `feature/ai-subtopic-content` |
+| DOC-API-014 | 소주제 첫 진입 시 노트 장 추가 | 육성·학습 | MVP | backend | `feature/learning-subtopic-entry` |
+| DOC-API-015 | 딸의 정리 노트 열람 | 육성·학습 | MVP | backend | `feature/learning-note` |
+| DOC-API-004 | AI 생성 실패 폴백 | 육성·학습 | MVP | backend | `feature/document-ai-fallback` |
+| ACT-API-001 | 플래시카드 완료(통과·보관) 제출 | 일정·활동 | MVP | backend | `feature/activity-flashcard-submit` |
+| ACT-API-014 | 플래시카드 세트 조회 | 일정·활동 | MVP | backend | `feature/activity-flashcard-list` |
+| DOC-API-005 | 보관 플래시카드 조회 | 육성·학습 | MVP | backend | `feature/document-flashcard-box` |
+| DOC-API-006 | 보관 플래시카드 삭제 | 육성·학습 | MVP | backend | `feature/document-flashcard-box-delete` |
 
 #### 정다미 · 일정·활동 (14개)
 
-| API ID | 기능 | 파트 | 단계 | 저장소 | 브랜치명 |
+| API ID | 기능 | 파트 | 범위 | 저장소 | 브랜치명 |
 | --- | --- | --- | --- | --- | --- |
-| ACT-API-009 | 휴식 처리 | 일정·활동 | 1단계 | backend | `feature/activity-rest` |
-| SCH-API-001 | 월간 활동 편성 | 일정·활동 | 1단계 | backend | `feature/schedule-monthly-plan` |
-| ACT-API-002 | 채점형 퀴즈 시작 | 일정·활동 | 2단계 | backend | `feature/activity-quiz-start` |
-| ACT-API-003 | 타이머 O/X 답안 처리 | 일정·활동 | 2단계 | backend | `feature/activity-quiz-ox-answer` |
-| ACT-API-004 | 4지선다 답안 처리 | 일정·활동 | 2단계 | backend | `feature/activity-quiz-choice-answer` |
-| ACT-API-011 | 진행 중 행동칸 조회(이어 풀기) | 일정·활동 | 2단계 | backend | `feature/activity-slot-detail` |
-| ACT-API-005 | 주관식 답안 처리 | 일정·활동 | 3단계 | backend | `feature/activity-quiz-essay-answer` |
-| ACT-API-006 | 만점 보너스 지급 | 일정·활동 | 3단계 | backend | `feature/activity-quiz-perfect-bonus` |
-| ACT-API-007 | 퀴즈 종료 및 기본 성장 반영 | 일정·활동 | 3단계 | backend | `feature/activity-quiz-finish` |
-| ACT-API-008 | 아르바이트 재화 반영 | 일정·활동 | 3단계 | backend | `feature/activity-part-time-reward` |
-| AI-API-007 | 주관식 AI 채점 | AI 서비스 | 3단계 | ai | `feature/ai-subjective-grading` |
-| DBG-API-001 | 연차·월 이동 | 디버그 | 4단계 | backend | `feature/debug-time-jump` |
-| SCH-API-002 | 월간 진행 전환 | 일정·활동 | 4단계 | backend | `feature/schedule-month-transition` |
-| SCH-API-003 | 연차 진행 전환 | 일정·활동 | 4단계 | backend | `feature/schedule-year-transition` |
+| ACT-API-009 | 휴식 처리 | 일정·활동 | MVP | backend | `feature/activity-rest` |
+| SCH-API-001 | 월간 활동 편성 | 일정·활동 | MVP | backend | `feature/schedule-monthly-plan` |
+| ACT-API-002 | 채점형 퀴즈 시작 | 일정·활동 | MVP | backend | `feature/activity-quiz-start` |
+| ACT-API-003 | 타이머 O/X 답안 처리 | 일정·활동 | MVP | backend | `feature/activity-quiz-ox-answer` |
+| ACT-API-004 | 4지선다 답안 처리 | 일정·활동 | MVP | backend | `feature/activity-quiz-choice-answer` |
+| ACT-API-011 | 진행 중 행동칸 조회(이어 풀기) | 일정·활동 | MVP | backend | `feature/activity-slot-detail` |
+| ACT-API-005 | 주관식 답안 처리 | 일정·활동 | MVP | backend | `feature/activity-quiz-essay-answer` |
+| ACT-API-006 | 만점 보너스 지급 | 일정·활동 | MVP | backend | `feature/activity-quiz-perfect-bonus` |
+| ACT-API-007 | 퀴즈 종료 및 기본 성장 반영 | 일정·활동 | MVP | backend | `feature/activity-quiz-finish` |
+| ACT-API-008 | 아르바이트 재화 반영 | 일정·활동 | MVP | backend | `feature/activity-part-time-reward` |
+| AI-API-007 | 주관식 AI 채점 | AI 서비스 | MVP | ai | `feature/ai-subjective-grading` |
+| DBG-API-001 | 연차·월 이동 | 디버그 | MVP | backend | `feature/debug-time-jump` |
+| SCH-API-002 | 월간 진행 전환 | 일정·활동 | MVP | backend | `feature/schedule-month-transition` |
+| SCH-API-003 | 연차 진행 전환 | 일정·활동 | MVP | backend | `feature/schedule-year-transition` |
 
 #### 이규원 · 연간 수확제 (15개)
 
-| API ID | 기능 | 파트 | 단계 | 저장소 | 브랜치명 |
+| API ID | 기능 | 파트 | 범위 | 저장소 | 브랜치명 |
 | --- | --- | --- | --- | --- | --- |
-| FES-API-001 | 연간 수확제 종목 선택 | 연간 수확제 | 1단계 | backend | `feature/festival-event-select` |
-| FES-API-008 | 토너먼트 대진 조회 | 연간 수확제 | 1단계 | backend | `feature/festival-bracket` |
-| FES-API-009 | 대진 및 상대 생성 | 연간 수확제 | 1단계 | backend | `feature/festival-bracket-generate` |
-| FES-API-012 | 수확제 종목 조회 | 연간 수확제 | 1단계 | backend | `feature/festival-event-list` |
-| FES-API-002 | 스피드 빙고 선택 결과 제출 | 연간 수확제 | 2단계 | backend | `feature/festival-speed-bingo-submit` |
-| FES-API-003 | 핀포인트 답 제출 | 연간 수확제 | 2단계 | backend | `feature/festival-pinpoint-submit` |
-| FES-API-007 | 수확제 건너뛰기 | 연간 수확제 | 2단계 | backend | `feature/festival-skip` |
-| FES-API-013 | 스피드 빙고 콘텐츠 조회 | 연간 수확제 | 2단계 | backend | `feature/festival-speed-bingo` |
-| FES-API-014 | 핀포인트 문제 조회 | 연간 수확제 | 2단계 | backend | `feature/festival-pinpoint` |
-| AI-API-004 | 수확제 콘텐츠 생성 | AI 서비스 | 3단계 | ai | `feature/ai-festival-content` |
-| FES-API-004 | 스피드벨 타격 제출 | 연간 수확제 | 3단계 | backend | `feature/festival-speed-bell-strike` |
-| FES-API-006 | 수확제 등급 및 보상 반영 | 연간 수확제 | 3단계 | backend | `feature/festival-result-reward` |
-| FES-API-010 | 수확제 문제 다시 만들기 | 연간 수확제 | 3단계 | backend | `feature/festival-content-retry` |
-| FES-API-015 | 스피드벨 카드 조회 | 연간 수확제 | 3단계 | backend | `feature/festival-speed-bell` |
-| DBG-API-004 | 수확제 부문 실행 | 디버그 | 4단계 | backend | `feature/debug-festival-run` |
+| FES-API-001 | 연간 수확제 종목 선택 | 연간 수확제 | MVP | backend | `feature/festival-event-select` |
+| FES-API-008 | 토너먼트 대진 조회 | 연간 수확제 | MVP | backend | `feature/festival-bracket` |
+| FES-API-009 | 대진 및 상대 생성 | 연간 수확제 | MVP | backend | `feature/festival-bracket-generate` |
+| FES-API-012 | 수확제 종목 조회 | 연간 수확제 | MVP | backend | `feature/festival-event-list` |
+| FES-API-002 | 스피드 빙고 선택 결과 제출 | 연간 수확제 | MVP | backend | `feature/festival-speed-bingo-submit` |
+| FES-API-003 | 핀포인트 답 제출 | 연간 수확제 | MVP | backend | `feature/festival-pinpoint-submit` |
+| FES-API-007 | 수확제 건너뛰기 | 연간 수확제 | MVP | backend | `feature/festival-skip` |
+| FES-API-013 | 스피드 빙고 콘텐츠 조회 | 연간 수확제 | MVP | backend | `feature/festival-speed-bingo` |
+| FES-API-014 | 핀포인트 문제 조회 | 연간 수확제 | MVP | backend | `feature/festival-pinpoint` |
+| AI-API-004 | 수확제 콘텐츠 생성 | AI 서비스 | MVP | ai | `feature/ai-festival-content` |
+| FES-API-004 | 스피드벨 타격 제출 | 연간 수확제 | MVP | backend | `feature/festival-speed-bell-strike` |
+| FES-API-006 | 수확제 등급 및 보상 반영 | 연간 수확제 | MVP | backend | `feature/festival-result-reward` |
+| FES-API-010 | 수확제 문제 다시 만들기 | 연간 수확제 | MVP | backend | `feature/festival-content-retry` |
+| FES-API-015 | 스피드벨 카드 조회 | 연간 수확제 | MVP | backend | `feature/festival-speed-bell` |
+| DBG-API-004 | 수확제 부문 실행 | 디버그 | MVP | backend | `feature/debug-festival-run` |
 
-#### 고도화, MVP 완료 후 (44개)
+#### 고도화, MVP 완료 후 (40개)
 
-| API ID | 기능 | 파트 | 저장소 | 브랜치명 |
-| --- | --- | --- | --- | --- |
-| AUTH-API-002 | 추천 닉네임 조회 | 계정·공통 | backend | `feature/auth-nickname-suggestion` |
-| AUTH-API-004 | 소셜 로그인 | 계정·공통 | backend | `feature/auth-social-login` |
-| AUTH-API-009 | 회원 정보 조회 | 계정·공통 | backend | `feature/member-info` |
-| AUTH-API-010 | 회원 탈퇴 | 계정·공통 | backend | `feature/member-withdrawal` |
-| AUTH-API-011 | 비밀번호 재설정 요청 | 계정·공통 | backend | `feature/auth-password-reset-request` |
-| AUTH-API-012 | 비밀번호 재설정 | 계정·공통 | backend | `feature/auth-password-reset` |
-| AUTH-API-013 | 닉네임 변경권 사용 | 계정·공통 | backend | `feature/member-nickname-change` |
-| AUTH-API-014 | 소셜 가입 완료 | 계정·공통 | backend | `feature/auth-social-signup-complete` |
-| AUTH-API-015 | 회원 탈퇴 철회 | 계정·공통 | backend | `feature/member-withdrawal-cancel` |
-| CHR-API-001 | 딸 초기화 | 육성·학습 | backend | `feature/daughter-reset` |
-| DOC-API-002 | 과목 삭제 | 육성·학습 | backend | `feature/document-delete` |
-| DOC-API-005 | 보관 플래시카드 조회 | 육성·학습 | backend | `feature/document-flashcard-box` |
-| DOC-API-006 | 보관 플래시카드 삭제 | 육성·학습 | backend | `feature/document-flashcard-box-delete` |
-| DOC-API-007 | 보관된 정리 노트 목록 조회 | 육성·학습 | backend | `feature/document-archived-note-list` |
-| DOC-API-008 | 보관된 정리 노트 열람 | 육성·학습 | backend | `feature/document-archived-note-detail` |
-| DOC-API-009 | 보관된 정리 노트 삭제 | 육성·학습 | backend | `feature/document-archived-note-delete` |
-| DOC-API-010 | 고정 주제 프리셋 목록 조회 | 육성·학습 | backend | `feature/document-preset-list` |
-| DOC-API-011 | 고정 주제 프리셋 선택 | 육성·학습 | backend | `feature/document-preset-select` |
-| DOC-API-016 | 퀴즈 힌트 사용 | 육성·학습 | backend | `feature/activity-quiz-hint` |
-| ACT-API-001 | 플래시카드 완료(통과·보관) 제출 | 일정·활동 | backend | `feature/activity-flashcard-submit` |
-| ACT-API-010 | 간식 주기 | 일정·활동 | backend | `feature/activity-snack` |
-| ACT-API-012 | 스트레스 방어권 켜기·끄기 | 일정·활동 | backend | `feature/activity-stress-shield` |
-| ACT-API-013 | 인벤토리 조회 | 일정·활동 | backend | `feature/activity-inventory` |
-| ACT-API-014 | 플래시카드 세트 조회 | 일정·활동 | backend | `feature/activity-flashcard-list` |
-| SCH-API-004 | 다음 소주제로 넘기기 | 일정·활동 | backend | `feature/schedule-subtopic-advance` |
-| SCH-API-005 | 소주제 넘김 설정 | 일정·활동 | backend | `feature/schedule-subtopic-advance-setting` |
-| REL-API-003 | 미접속 호감도 반영 | 대화·생존 | backend | `feature/relationship-absence-affection` |
-| FES-API-011 | 수확제 경기 기권 | 연간 수확제 | backend | `feature/festival-forfeit` |
-| END-API-003 | 엔딩 후 과목 자료 처리 | 엔딩·상점·구독 | backend | `feature/ending-document-cleanup` |
-| AI-API-008 | 주관식 추가 문항 생성 | AI 서비스 | ai | `feature/ai-subjective-question` |
-| SHP-API-001 | 상점 목록 조회 | 엔딩·상점·구독 | backend | `feature/shop-product-list` |
-| SHP-API-002 | 인게임 상품 구매 | 엔딩·상점·구독 | backend | `feature/shop-purchase` |
-| SHP-API-003 | 보따리 확률 조회 | 엔딩·상점·구독 | backend | `feature/shop-bundle-odds` |
-| SHP-API-004 | 보따리 구매·개봉 | 엔딩·상점·구독 | backend | `feature/shop-bundle-purchase` |
-| SHP-API-005 | 아이템 사용 | 엔딩·상점·구독 | backend | `feature/shop-item-use` |
-| SHP-API-006 | 방 조회 | 엔딩·상점·구독 | backend | `feature/shop-room` |
-| SHP-API-007 | 가구 배치 | 엔딩·상점·구독 | backend | `feature/shop-room-furniture` |
-| SHP-API-008 | 옷장 조회 | 엔딩·상점·구독 | backend | `feature/shop-wardrobe` |
-| SHP-API-009 | 외형 적용 | 엔딩·상점·구독 | backend | `feature/shop-appearance-apply` |
-| RNK-API-001 | 그룹 랭킹 조회 | 엔딩·상점·구독 | backend | `feature/ranking-group` |
-| RNK-API-002 | 티어·그룹 편성 및 월간 초기화 | 엔딩·상점·구독 | backend | `feature/ranking-monthly-reset` |
-| SUB-API-001 | 월간 구독 혜택 적용 | 엔딩·상점·구독 | backend | `feature/subscription-benefit` |
-| SUB-API-002 | 구독 만료 시 유지 과목 선택 | 엔딩·상점·구독 | backend | `feature/subscription-active-document` |
-| SUB-API-003 | 구독 신청(모의 결제) | 엔딩·상점·구독 | backend | `feature/subscription-apply` |
+| API ID | 기능 | 파트 | 범위 | 저장소 | 브랜치명 |
+| --- | --- | --- | --- | --- | --- |
+| AUTH-API-002 | 추천 닉네임 조회 | 계정·공통 | 고도화 | backend | `feature/auth-nickname-suggestion` |
+| AUTH-API-004 | 소셜 로그인 | 계정·공통 | 고도화 | backend | `feature/auth-social-login` |
+| AUTH-API-009 | 회원 정보 조회 | 계정·공통 | 고도화 | backend | `feature/member-info` |
+| AUTH-API-010 | 회원 탈퇴 | 계정·공통 | 고도화 | backend | `feature/member-withdrawal` |
+| AUTH-API-011 | 비밀번호 재설정 요청 | 계정·공통 | 고도화 | backend | `feature/auth-password-reset-request` |
+| AUTH-API-012 | 비밀번호 재설정 | 계정·공통 | 고도화 | backend | `feature/auth-password-reset` |
+| AUTH-API-013 | 닉네임 변경권 사용 | 계정·공통 | 고도화 | backend | `feature/member-nickname-change` |
+| AUTH-API-014 | 소셜 가입 완료 | 계정·공통 | 고도화 | backend | `feature/auth-social-signup-complete` |
+| AUTH-API-015 | 회원 탈퇴 철회 | 계정·공통 | 고도화 | backend | `feature/member-withdrawal-cancel` |
+| CHR-API-001 | 딸 초기화 | 육성·학습 | 고도화 | backend | `feature/daughter-reset` |
+| DOC-API-002 | 과목 삭제 | 육성·학습 | 고도화 | backend | `feature/document-delete` |
+| DOC-API-007 | 보관된 정리 노트 목록 조회 | 육성·학습 | 고도화 | backend | `feature/document-archived-note-list` |
+| DOC-API-008 | 보관된 정리 노트 열람 | 육성·학습 | 고도화 | backend | `feature/document-archived-note-detail` |
+| DOC-API-009 | 보관된 정리 노트 삭제 | 육성·학습 | 고도화 | backend | `feature/document-archived-note-delete` |
+| DOC-API-010 | 고정 주제 프리셋 목록 조회 | 육성·학습 | 고도화 | backend | `feature/document-preset-list` |
+| DOC-API-011 | 고정 주제 프리셋 선택 | 육성·학습 | 고도화 | backend | `feature/document-preset-select` |
+| DOC-API-016 | 퀴즈 힌트 사용 | 육성·학습 | 고도화 | backend | `feature/activity-quiz-hint` |
+| ACT-API-010 | 간식 주기 | 일정·활동 | 고도화 | backend | `feature/activity-snack` |
+| ACT-API-012 | 스트레스 방어권 켜기·끄기 | 일정·활동 | 고도화 | backend | `feature/activity-stress-shield` |
+| ACT-API-013 | 인벤토리 조회 | 일정·활동 | 고도화 | backend | `feature/activity-inventory` |
+| SCH-API-004 | 다음 소주제로 넘기기 | 일정·활동 | 고도화 | backend | `feature/schedule-subtopic-advance` |
+| SCH-API-005 | 소주제 넘김 설정 | 일정·활동 | 고도화 | backend | `feature/schedule-subtopic-advance-setting` |
+| REL-API-003 | 미접속 호감도 반영 | 대화·생존 | 고도화 | backend | `feature/relationship-absence-affection` |
+| FES-API-011 | 수확제 경기 기권 | 연간 수확제 | 고도화 | backend | `feature/festival-forfeit` |
+| END-API-003 | 엔딩 후 과목 자료 처리 | 엔딩·상점·구독 | 고도화 | backend | `feature/ending-document-cleanup` |
+| AI-API-008 | 주관식 추가 문항 생성 | AI 서비스 | 고도화 | ai | `feature/ai-subjective-question` |
+| SHP-API-001 | 상점 목록 조회 | 엔딩·상점·구독 | 고도화 | backend | `feature/shop-product-list` |
+| SHP-API-002 | 인게임 상품 구매 | 엔딩·상점·구독 | 고도화 | backend | `feature/shop-purchase` |
+| SHP-API-003 | 보따리 확률 조회 | 엔딩·상점·구독 | 고도화 | backend | `feature/shop-bundle-odds` |
+| SHP-API-004 | 보따리 구매·개봉 | 엔딩·상점·구독 | 고도화 | backend | `feature/shop-bundle-purchase` |
+| SHP-API-005 | 아이템 사용 | 엔딩·상점·구독 | 고도화 | backend | `feature/shop-item-use` |
+| SHP-API-006 | 방 조회 | 엔딩·상점·구독 | 고도화 | backend | `feature/shop-room` |
+| SHP-API-007 | 가구 배치 | 엔딩·상점·구독 | 고도화 | backend | `feature/shop-room-furniture` |
+| SHP-API-008 | 옷장 조회 | 엔딩·상점·구독 | 고도화 | backend | `feature/shop-wardrobe` |
+| SHP-API-009 | 외형 적용 | 엔딩·상점·구독 | 고도화 | backend | `feature/shop-appearance-apply` |
+| RNK-API-001 | 그룹 랭킹 조회 | 엔딩·상점·구독 | 고도화 | backend | `feature/ranking-group` |
+| RNK-API-002 | 티어·그룹 편성 및 월간 초기화 | 엔딩·상점·구독 | 고도화 | backend | `feature/ranking-monthly-reset` |
+| SUB-API-001 | 월간 구독 혜택 적용 | 엔딩·상점·구독 | 고도화 | backend | `feature/subscription-benefit` |
+| SUB-API-002 | 구독 만료 시 유지 과목 선택 | 엔딩·상점·구독 | 고도화 | backend | `feature/subscription-active-document` |
+| SUB-API-003 | 구독 신청(모의 결제) | 엔딩·상점·구독 | 고도화 | backend | `feature/subscription-apply` |
