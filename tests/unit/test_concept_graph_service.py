@@ -25,6 +25,9 @@ def make_graph(**changes):
         "source_attempt_id": "101",
         "concepts": [{"key": key, "name": key} for key in ("빛", "물", "확산")],
         "prerequisites": [{"before_key": "빛", "after_key": "물"}],
+        # 상하위 1개와 혼동 1개. 두 키 모두 위 concepts에 있어 정상이다. (DOC-011)
+        "hierarchies": [{"broader_key": "물", "narrower_key": "확산"}],
+        "confusions": [{"first_key": "빛", "second_key": "확산"}],
         "source_units": [unit("unit-1", "빛", "물"), unit("unit-2", "확산"), unit("unit-3")],
         "unit_candidates": [candidate(["unit-1", "unit-2"], "빛", "물", "확산")],
     }
@@ -54,7 +57,9 @@ def assert_error(status_code, business_code, result=None, error=None):
     assert (raised.value.status_code, raised.value.business_code) == (status_code, business_code)
 
 
-@pytest.mark.parametrize("changes", [{}, {"unit_candidates": []}, {"prerequisites": []}])
+@pytest.mark.parametrize("changes", [{}, {"unit_candidates": []}, {"prerequisites": []},
+                                     # 상하위·혼동 관계가 하나도 없는 자료도 정상이다. 오류로 막으면 안 된다.
+                                     {"hierarchies": [], "confusions": []}])
 def test_valid_graph_is_returned(changes):
     graph = make_graph(**changes)
     assert get_graph(graph) is graph
@@ -73,6 +78,10 @@ def test_404_without_result(graph):
     ("concept_unit_mismatch", {"source_units": [unit("unit-1", "빛", "물"), unit("unit-2", "물", "확산")]}),
     ("unknown_concept", {"source_units": [unit("unit-1", "빛", "물", "삼투"), unit("unit-2", "확산")]}),
     ("unknown_prerequisite", {"prerequisites": [{"before_key": "빛", "after_key": "삼투"}]}),
+    # 상하위·혼동 관계가 concepts에 없는 "삼투"를 가리키는 경우.
+    # 잘못된 키가 뒤쪽일 때와 앞쪽일 때를 하나씩 넣어 두 자리를 모두 검사하는지 본다. (DOC-011)
+    ("unknown_hierarchy", {"hierarchies": [{"broader_key": "빛", "narrower_key": "삼투"}]}),
+    ("unknown_confusion", {"confusions": [{"first_key": "삼투", "second_key": "빛"}]}),
     # 대상 단원 밖의 개념
     ("invalid_candidate", {"unit_candidates": [candidate(["unit-1"], "빛", "확산")]}),
     # 단원 연결이 끊긴 제안

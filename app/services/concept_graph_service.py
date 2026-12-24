@@ -75,6 +75,11 @@ def _find_violations(graph: ConceptGraphResponse) -> dict[str, int]:
         "unknown_concept": len((in_units.keys() | in_candidates.keys()) - known),
         # 개념 목록에 없는 선행 관계
         "unknown_prerequisite": sum(not {p.before_key, p.after_key} <= known for p in graph.prerequisites),
+        # 개념 목록에 없는 상하위·혼동 관계 (DOC-011)
+        # known은 이 자료의 개념 키 전체다. 관계의 두 키가 모두 known 안에 있어야(<=) 정상이다.
+        # 목록에 없는 키를 보내면 받는 쪽이 개념 이름을 찾지 못하므로, 선행 관계와 똑같이 저장 오류로 본다.
+        "unknown_hierarchy": sum(not {h.broader_key, h.narrower_key} <= known for h in graph.hierarchies),
+        "unknown_confusion": sum(not {c.first_key, c.second_key} <= known for c in graph.confusions),
         # 비어 있거나 대상 단원을 벗어난 제안
         "invalid_candidate": sum(_is_invalid_candidate(c, concepts_by_unit) for c in graph.unit_candidates),
         # 여러 제안에 겹친 개념
