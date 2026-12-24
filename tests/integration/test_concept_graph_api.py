@@ -22,6 +22,10 @@ RESPONSE = {
     "sourceAttemptId": "101",
     "concepts": [{"key": "빛", "name": "빛"}, {"key": "물", "name": "물"}],
     "prerequisites": [{"beforeKey": "빛", "afterKey": "물"}],
+    # 상하위: broaderKey가 더 넓은 개념, 혼동: 방향 없음 (DOC-011)
+    # backend가 이 이름 그대로 읽으므로, 필드 이름이 바뀌면 아래 200 테스트가 실패해 알려 준다.
+    "hierarchies": [{"broaderKey": "물", "narrowerKey": "빛"}],
+    "confusions": [{"firstKey": "물", "secondKey": "빛"}],
     "sourceUnits": [
         {"key": "unit-1", "title": "1장", "titleMissing": False, "conceptKeys": ["빛"]},
         {"key": "unit-2", "title": "제목 없음 2", "titleMissing": True, "conceptKeys": ["물"]},
@@ -90,6 +94,16 @@ def test_200_returns_contract_json(api):
     assert response.status_code == 200
     assert response.json() == RESPONSE
     assert repository.requested == ["50"]
+
+
+def test_200_keeps_empty_relation_lists(api):
+    """관계가 없어도 필드를 빼거나 null로 바꾸지 않고 빈 목록으로 보낸다."""
+    # 필드가 사라지면 backend가 null을 받아 반복문에서 오류가 날 수 있어, 빈 목록을 약속으로 정해 둔다.
+    api.use(saved_graph(prerequisites=[], hierarchies=[], confusions=[]))
+    response = api.get(URL.format(50), headers=HEADERS)
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["prerequisites"], body["hierarchies"], body["confusions"]) == ([], [], [])
 
 
 @pytest.mark.parametrize("document_id", ["abc", "50a", "-1", "５０", "1" * 19])
