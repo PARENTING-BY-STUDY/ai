@@ -72,7 +72,7 @@ def get_document_indexing_worker(request: Request) -> DocumentIndexingWorker:
         raise DocumentIndexingError.unavailable()
     sources = DbSourceRepository(pool.connection)
     service = DocumentIndexingService(sources, FileStorage(Path(storage_root)), embedder)
-    return DocumentIndexingWorker(service, sources)
+    return DocumentIndexingWorker(service, sources, state.spring_client)
 
 
 # Swagger 문서용 오류 목록
