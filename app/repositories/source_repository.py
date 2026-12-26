@@ -59,6 +59,9 @@ class SourceRepository(Protocol):
         """실패 코드와 사유를 기록한다. 사유에 사용자 원문을 넣지 않는다."""
         ...
 
+    async def fail_all_processing(self, failure_code: str, failure_reason: str) -> list[tuple[int, int]]:
+        """처리 중인 색인 작업 전체를 실패로 저장하고 (자료 번호, 작업 번호) 목록 반환 (서버 시작 시에만 호출)"""
+        ...
 
 # 자료 형식 조회.
 _FIND_FILE_FORMAT = "SELECT file_format FROM public.tbl_source WHERE source_id = %s"
@@ -87,6 +90,14 @@ _FINISH_ATTEMPT = """
 UPDATE public.tbl_source_processing_attempt
 SET status_code = %s, failure_code = %s, failure_reason = %s, finished_at = CURRENT_TIMESTAMP
 WHERE source_attempt_id = %s AND source_id = %s AND stage_code = %s AND status_code = %s
+"""
+
+# 처리 중인 색인 작업 전체를 실패로 저장하고 콜백에 쓸 번호 반환
+_FAIL_ALL_PROCESSING = """
+UPDATE public.tbl_source_processing_attempt
+SET status_code = %s, failure_code = %s, failure_reason = %s, finished_at = CURRENT_TIMESTAMP
+WHERE stage_code = %s AND status_code = %s
+RETURNING source_id, source_attempt_id
 """
 
 # 위치를 넣고 새 locator_id를 받는다.
@@ -188,6 +199,13 @@ class DbSourceRepository:
         async with self._connection() as conn, conn.transaction():
             await _finish_attempt(conn, source_id, source_attempt_id, FAILED, failure_code, failure_reason)
 
+    async def fail_all_processing(self, failure_code: str, failure_reason: str) -> list[tuple[int, int]]:
+        """처리 중인 색인 작업 전체를 실패로 저장 (코드 + 사유)"""
+        async with self._connection() as conn, conn.transaction():
+            cursor = await conn.execute(
+                _FAIL_ALL_PROCESSING, (FAILED, failure_code, failure_reason, INDEXING_STAGE, PROCESSING)
+            )
+            return await cursor.fetchall()
 
 @dataclass
 class ProcessingAttempt:
@@ -248,6 +266,17 @@ class InMemorySourceRepository:
     ) -> None:
         """실패 기록 (코드 + 사유)"""
         self._finish(source_id, source_attempt_id, FAILED, failure_code, failure_reason)
+
+    async def fail_all_processing(self, failure_code: str, failure_reason: str) -> list[tuple[int, int]]:
+        """처리 중인 색인 작업 전체를 실패로 저장 (코드 + 사유)"""
+        interrupted = [
+            (attempt.source_id, attempt_id)
+            for attempt_id, attempt in self.attempts.items()
+            if self._is_processing(attempt.source_id, attempt_id)
+        ]
+        for source_id, attempt_id in interrupted:
+            self._finish(source_id, attempt_id, FAILED, failure_code, failure_reason)
+        return interrupted
 
     def _finish(
         self,
