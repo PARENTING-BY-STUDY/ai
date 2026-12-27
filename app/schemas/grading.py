@@ -31,3 +31,15 @@ class SubjectiveGradingErrorResponse(CamelModel):
     status_code: int
     business_code: NonBlank
     message: NonBlank
+
+
+class GradingFieldError(CamelModel):
+    """입력 검증에 실패한 필드와 사유."""
+
+    field: NonBlank
+    reason: NonBlank
+
+
+class SubjectiveGradingValidationErrorResponse(SubjectiveGradingErrorResponse):
+    # 잘못된 요청(400)과 실제 채점 판정 불가(422)를 구분한다. (AI-API-007)
+    field_errors: list[GradingFieldError]
