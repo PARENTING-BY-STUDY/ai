@@ -10,7 +10,12 @@ import pytest
 from psycopg import AsyncConnection, OperationalError
 
 from app.repositories.learning_context_repository import EvidenceChunk, InMemoryLearningContextRepository
-from app.repositories.subjective_question_repository import DbSubjectiveQuestionRepository, StoredNoteBlock
+from app.repositories.subjective_question_repository import (
+    DbSubjectiveQuestionRepository,
+    StoredNoteBlock,
+    StoredQuestion,
+)
+from app.schemas.learning import SubjectiveType
 from app.schemas.subjective_question import SubjectiveQuestionGenerationRequest
 from app.services.learning_content_service import LearningContentError
 from app.services.subjective_question_service import SubjectiveQuestionService
@@ -32,6 +37,11 @@ INSERT INTO tbl_note_block (block_id, subtopic_id, block_no, block_type, render_
 INSERT INTO tbl_note_block_evidence (block_id, locator_id, evidence_excerpt) VALUES
     (11, 42, '가'), (11, 43, '나'), (12, 43, '다'), (14, 44, '라'), (15, 42, '마'), (21, 44, '바'),
     (16, 42, ''), (16, 43, E' \\t\\n'), (17, 42, '  '), (17, 43, '사'), (41, 42, ''), (41, 43, '   ');
+INSERT INTO tbl_question (question_id, subtopic_id, concept_keys, question_kind, subjective_kind, prompt) VALUES
+    (1, 1, '{c1}', 'WRITTEN_ANSWER', 'DEFINITION', '먼저 만든 정의형'),
+    (2, 1, '{c0,c1}', 'WRITTEN_ANSWER', 'DEFINITION', '나중에 만든 정의형'),
+    (3, 1, '{c1}', 'WRITTEN_ANSWER', 'APPLICATION', '다른 유형'), (4, 1, '{c9}', 'WRITTEN_ANSWER', 'DEFINITION', '다른 개념'),
+    (5, 2, '{c1}', 'WRITTEN_ANSWER', 'DEFINITION', '다른 소주제'), (6, 1, '{c1}', 'TIMED_OX', NULL, '주관식이 아닌 문항');
 """
 
 
@@ -57,6 +67,12 @@ async def verify(connection):
         assert await repo.find_note_blocks(*ids) is None
     # 연결은 맞지만 아직 노트 칸이 없는 소주제는 빈 목록이다.
     assert await repo.find_note_blocks("50", "3", "c3") == []
+
+    # 같은 소주제·개념·유형의 주관식 문항만 최근 것부터 나온다. 개념이 여러 개인 문항도 찾는다.
+    assert await repo.find_existing_questions("1", "c1", SubjectiveType.DEFINITION) == [
+        StoredQuestion("나중에 만든 정의형"), StoredQuestion("먼저 만든 정의형"),
+    ]
+    assert await repo.find_existing_questions("1", "c1", SubjectiveType.COMPARISON) == []
 
     # 쓸 수 있는 근거 문장이 하나도 없는 소주제(4)는 근거 원문이 있어도 422로 끝나고, 유료 LLM을 부르지 않는다.
     contexts = InMemoryLearningContextRepository([EvidenceChunk("50", "42", "p.3", "원문")], [])
