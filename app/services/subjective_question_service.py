@@ -1,9 +1,14 @@
 """AI-API-008 · 주관식 추가 문항 생성 처리 순서
 
-1. 자료·소주제·개념이 이어져 있는지 확인하고 노트 칸을 읽는다. 이어져 있지 않으면 400
+1. 자료·소주제·개념이 이어져 있는지 확인하고 노트 칸과 이미 있는 문항을 읽는다. 이어져 있지 않으면 400
 2. 개념의 근거 원문과 이어진 노트 칸만 남긴다. 하나도 없으면 422. 원문이 길면 노트 칸과 이어진 근거부터 담는다.
 3. LLM을 1번 불러 요청한 유형의 문항 1개를 만든다. 응답이 없으면 503
-4. 유형, 필수 값, 노트 칸, 근거를 검증한다. 통과하지 못하면 503
+4. 유형, 필수 값, 노트 칸, 근거, 기존 문항과의 중복을 검증한다. 통과하지 못하면 503
+
+[중복을 막는 방법과 한계]
+- 이미 있는 문항을 LLM에 보여 주어 다른 내용을 묻게 하고, 그래도 같은 문장이 나오면 버린다.
+- 문장은 공백, 문장부호, 대소문자 차이를 없애고 비교한다. 표현이 다르고 뜻만 같은 문항까지 모두 걸러 내지는 못한다.
+- 아직 DB에 저장되지 않은 문항은 알 수 없다. 만든 문항은 Spring이 저장한 뒤부터 비교 대상이 된다.
 
 [오류를 나누는 기준]
 - 422: 재료가 부족하다. 다시 요청해도 결과가 같다.
@@ -22,7 +27,11 @@ from pydantic import ValidationError
 from app.core.logging import logger
 from app.prompts.learning.subjective_question import PROMPT_VERSION, build_subjective_question_prompt
 from app.repositories.learning_context_repository import EvidenceChunk, LearningContextRepository
-from app.repositories.subjective_question_repository import StoredNoteBlock, SubjectiveQuestionRepository
+from app.repositories.subjective_question_repository import (
+    StoredNoteBlock,
+    StoredQuestion,
+    SubjectiveQuestionRepository,
+)
 from app.schemas.learning import LlmQuestion, LlmRegenerationOutput, QuestionKind, SubjectiveQuestion
 from app.schemas.subjective_question import (
     SubjectiveQuestionGenerationRequest,
@@ -60,6 +69,9 @@ class SubjectiveQuestionService:
             if blocks is None:
                 # 존재하지 않거나 서로 이어지지 않은 번호다. AI-API-003과 같이 입력 오류로 알린다.
                 raise LearningContentError.invalid_input()
+            existing = await self.notes.find_existing_questions(
+                request.subtopic_id, request.concept_id, request.type
+            )
             evidence = await self.contexts.find_evidence(documents, concept_refs)
             concepts = await self.contexts.find_concepts(documents, concept_refs)
         except LearningContentError:
@@ -81,7 +93,8 @@ class SubjectiveQuestionService:
 
         # ---------- 3) LLM 1회 호출 ----------
         prompt = build_subjective_question_prompt(
-            request.type, request.concept_id, concepts, list(usable.values()), evidence
+            request.type, request.concept_id, concepts, list(usable.values()), evidence,
+            [question.prompt for question in existing],
         )
         try:
             raw = await self.llm.generate(prompt)
@@ -99,7 +112,7 @@ class SubjectiveQuestionService:
             raise LearningContentError.unprocessable()
 
         # ---------- 4) 검증 ----------
-        response = self._pick_valid(request, items, context, usable)
+        response = self._pick_valid(request, items, context, usable, existing)
         logger.info(
             "주관식 추가 문항 생성 완료 subtopicId=%s type=%s prompt=%s",
             request.subtopic_id, request.type.value, PROMPT_VERSION,
@@ -143,11 +156,12 @@ class SubjectiveQuestionService:
         items: Sequence[LlmQuestion],
         context: ValidationContext,
         blocks: dict[str, StoredNoteBlock],
+        existing: Sequence[StoredQuestion],
     ) -> SubjectiveQuestionGenerationResponse:
         """검증을 통과한 첫 문항을 응답으로 만들어 돌려준다. LLM이 여러 개를 만들어도 응답은 1개다."""
-        # AI-API-003과 같은 검사: 필수 값, 길이, 개념, 노트 칸 존재, 자료에 실제로 있는 근거
+        # AI-API-003과 같은 검사: 필수 값, 길이, 개념, 노트 칸 존재, 자료에 실제로 있는 근거, 기존 문항과 중복
         context = ValidationContext(context.evidence, context.concept_refs, frozenset(blocks))
-        check = validate_questions(QuestionKind.SUBJECTIVE, items, context)
+        check = validate_questions(QuestionKind.SUBJECTIVE, items, context, existing)
         reasons = [text for _, text in check.rejected]
         for question in check.valid:
             # 이 API에서만 필요한 검사 두 가지
