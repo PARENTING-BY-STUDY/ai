@@ -250,6 +250,8 @@ def test_concept_extraction_to_learning(db_path, monkeypatch):
     conn.execute.return_value.__aiter__.return_value = [
         (50, 42, 3, None, None, None, None, "광합성은 엽록체에서 일어난다.")
     ]
+    # 콘텐츠 생성이 끝나면 Spring에 알림을 보낸다. 테스트에서는 실제로 보내지 않도록 가짜로 바꾼다. (AI-API-006)
+    monkeypatch.setattr(app.state, "spring_client", AsyncMock())
     # 첫 호출은 노트와 문항을 생성한다. 두 번째 호출은 O/X 문장을 원문이 뒷받침하는지 판정한다.
     llm.generate.side_effect = [
         json.dumps({
