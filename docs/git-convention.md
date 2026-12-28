@@ -149,7 +149,7 @@
 | AI-API-005 | 챗봇 답변·근거 생성 | REL-003 | MVP | 윤지성 |
 | AI-API-006 | 자료 처리 완료 콜백 | DOC-002 | MVP | 권이현 |
 | AI-API-007 | 주관식 AI 채점 | ACT-005 | MVP | 정다미 |
-| AI-API-008 | 주관식 추가 문항 생성 | DOC-004 | 고도화 | 미정 |
+| AI-API-008 | 주관식 추가 문항 생성 | DOC-004 | 고도화 | 김석준 |
 | AI-API-009 | 개념 분석 결과 조회 | DOC-003 | MVP | 권이현 |
 
 `AI-API-006`은 FastAPI가 처리 결과를 전송하고 Spring이 수신한다. 아래 표의 `feature/integration-ai-callback`은 backend의 수신 브랜치다. AI 서버의 전송 작업에는 `feature/document-callback`을 사용한다.
@@ -196,7 +196,7 @@
 | FES-API-016 | 워드 퍼즐 문제 조회 | 연간 수확제 | MVP | backend | `feature/festival-word-puzzle` |
 | DBG-API-003 | 가출·엔딩 판정 실행 | 디버그 | MVP | backend | `feature/debug-judgment` |
 
-#### 김석준 · AI 서비스, 육성·학습(정리 노트), 플래시카드 (9개)
+#### 김석준 · AI 서비스, 육성·학습(정리 노트), 플래시카드 (13개)
 
 | API ID | 기능 | 파트 | 범위 | 저장소 | 브랜치명 |
 | --- | --- | --- | --- | --- | --- |
@@ -209,6 +209,10 @@
 | ACT-API-014 | 플래시카드 세트 조회 | 일정·활동 | MVP | backend | `feature/activity-flashcard-list` |
 | DOC-API-005 | 보관 플래시카드 조회 | 육성·학습 | MVP | backend | `feature/document-flashcard-box` |
 | DOC-API-006 | 보관 플래시카드 삭제 | 육성·학습 | MVP | backend | `feature/document-flashcard-box-delete` |
+| DOC-API-007 | 보관된 정리 노트 목록 조회 | 육성·학습 | 고도화 | backend | `feature/document-archived-note-list` |
+| DOC-API-008 | 보관된 정리 노트 열람 | 육성·학습 | 고도화 | backend | `feature/document-archived-note-detail` |
+| DOC-API-009 | 보관된 정리 노트 삭제 | 육성·학습 | 고도화 | backend | `feature/document-archived-note-delete` |
+| AI-API-008 | 주관식 추가 문항 생성 | AI 서비스 | 고도화 | ai | `feature/ai-subjective-question` |
 
 #### 정다미 · 일정·활동 (14개)
 
@@ -249,7 +253,7 @@
 | FES-API-015 | 스피드벨 카드 조회 | 연간 수확제 | MVP | backend | `feature/festival-speed-bell` |
 | DBG-API-004 | 수확제 부문 실행 | 디버그 | MVP | backend | `feature/debug-festival-run` |
 
-#### 고도화, MVP 완료 후 (40개)
+#### 고도화, MVP 완료 후 (36개)
 
 | API ID | 기능 | 파트 | 범위 | 저장소 | 브랜치명 |
 | --- | --- | --- | --- | --- | --- |
@@ -264,9 +268,6 @@
 | AUTH-API-015 | 회원 탈퇴 철회 | 계정·공통 | 고도화 | backend | `feature/member-withdrawal-cancel` |
 | CHR-API-001 | 딸 초기화 | 육성·학습 | 고도화 | backend | `feature/daughter-reset` |
 | DOC-API-002 | 과목 삭제 | 육성·학습 | 고도화 | backend | `feature/document-delete` |
-| DOC-API-007 | 보관된 정리 노트 목록 조회 | 육성·학습 | 고도화 | backend | `feature/document-archived-note-list` |
-| DOC-API-008 | 보관된 정리 노트 열람 | 육성·학습 | 고도화 | backend | `feature/document-archived-note-detail` |
-| DOC-API-009 | 보관된 정리 노트 삭제 | 육성·학습 | 고도화 | backend | `feature/document-archived-note-delete` |
 | DOC-API-010 | 고정 주제 프리셋 목록 조회 | 육성·학습 | 고도화 | backend | `feature/document-preset-list` |
 | DOC-API-011 | 고정 주제 프리셋 선택 | 육성·학습 | 고도화 | backend | `feature/document-preset-select` |
 | DOC-API-016 | 퀴즈 힌트 사용 | 육성·학습 | 고도화 | backend | `feature/activity-quiz-hint` |
@@ -278,7 +279,6 @@
 | REL-API-003 | 미접속 호감도 반영 | 대화·생존 | 고도화 | backend | `feature/relationship-absence-affection` |
 | FES-API-011 | 수확제 경기 기권 | 연간 수확제 | 고도화 | backend | `feature/festival-forfeit` |
 | END-API-003 | 엔딩 후 과목 자료 처리 | 엔딩·상점·구독 | 고도화 | backend | `feature/ending-document-cleanup` |
-| AI-API-008 | 주관식 추가 문항 생성 | AI 서비스 | 고도화 | ai | `feature/ai-subjective-question` |
 | SHP-API-001 | 상점 목록 조회 | 엔딩·상점·구독 | 고도화 | backend | `feature/shop-product-list` |
 | SHP-API-002 | 인게임 상품 구매 | 엔딩·상점·구독 | 고도화 | backend | `feature/shop-purchase` |
 | SHP-API-003 | 보따리 확률 조회 | 엔딩·상점·구독 | 고도화 | backend | `feature/shop-bundle-odds` |
