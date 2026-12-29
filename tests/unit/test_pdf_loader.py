@@ -83,16 +83,29 @@ def test_reject_unreadable_pdf(data, message):
     assert str(error.value) == message
 
 
+@pytest.mark.parametrize("error", [ValueError, KeyError, RecursionError])
+def test_reject_pdf_when_parser_fails(monkeypatch, error):
+    # pypdf가 다른 종류의 오류를 내도 손상 파일로 처리한다.
+    def fail(_):
+        raise error("broken")
+
+    monkeypatch.setattr("app.loaders.pdf_loader.PdfReader", fail)
+    with pytest.raises(UnreadableSourceError) as raised:
+        load_pdf(b"%PDF-")
+    assert str(raised.value) == DAMAGED_MESSAGE
+
+
 # ---------- 텍스트 정리 ----------
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
         ("세종\x00대왕", "세종대왕"),                    # 널 문자 제거
+        ("세종\ud835대왕", "세종대왕"),                  # 저장할 수 없는 깨진 글자 제거
         ("\u110c\u1169\u1109\u1165\u11ab", "조선"),     # 자음·모음 합치기 (NFC)
         ("  훈민정음 창제\n", "훈민정음 창제"),          # 앞뒤 공백만 제거
     ],
-    ids=["null_char", "nfc", "strip"],
+    ids=["null_char", "surrogate", "nfc", "strip"],
 )
 def test_clean_text(raw, expected):
     # 한글은 PDF로 만들 수 없어 문자열을 직접 넣어 확인한다.
