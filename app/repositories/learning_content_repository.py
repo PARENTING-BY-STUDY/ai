@@ -78,12 +78,18 @@ _IS_PREPARED = "SELECT note_prepared_at IS NOT NULL FROM public.tbl_subtopic WHE
 
 # 자료 행을 잠가 같은 자료의 소주제 저장을 한 번에 하나씩 처리한다. Spring의 결과 반영도 같은 순서로 잠근다.
 # 다른 소주제가 먼저 실패해 FAILED가 됐어도, 이미 만든 콘텐츠는 저장해 재시도 때 다시 만들지 않는다.
-# 단, Spring이 결과를 이미 반영한 시도(applied_at)의 뒤늦은 저장은 막는다.
+# Spring이 실패를 이미 반영했어도(applied_at) 늦게 끝난 소주제의 결과는 저장한다. (DOC-API-004)
+# 실패는 바로 반영되므로, 이때 결과를 버리면 정상으로 만든 소주제까지 재시도에서 다시 만들게 된다.
+# 늦게 저장해도 안전한 이유:
+#   - 완료(COMPLETED)된 시도는 상태 조건에서 걸러져 저장할 수 없다.
+#   - 이미 준비된 소주제는 덮어쓰지 않으므로 완료된 자료의 내용은 바뀌지 않는다. (save_content)
+#   - 끝난 시도의 상태는 바꾸지 않는다. 완료는 진행 중인 재시도만 기록한다. (save_content)
+#   - 옛 시도와 재시도가 겹쳐도 자료 행을 먼저 잠그므로 한 번에 하나씩 저장한다.
 _LOCK_ATTEMPT = f"""
 SELECT s.source_id, a.status_code
 FROM public.tbl_source s
 JOIN public.tbl_source_processing_attempt a ON a.source_id = s.source_id
-WHERE a.status_code IN ('PROCESSING', 'FAILED') AND a.applied_at IS NULL AND {_IS_CONTENT_ATTEMPT}
+WHERE a.status_code IN ('PROCESSING', 'FAILED') AND {_IS_CONTENT_ATTEMPT}
 FOR NO KEY UPDATE OF s, a
 """
 
@@ -179,6 +185,7 @@ class DbLearningContentRepository:
                 blocks = await self._insert_note(conn, subtopic_id, content.note_chapter.blocks)
                 await self._insert_questions(conn, subtopic_id, content.questions, blocks)
                 await conn.execute(_MARK_PREPARED, (subtopic_id,))
+            # 이미 실패로 끝난 시도다. 콘텐츠만 남기고, 완료 여부는 다음 재시도가 확인한다.
             if status != PROCESSING:
                 return False
             (remaining,) = await (await conn.execute(_HAS_UNPREPARED, (source_id,))).fetchone()
@@ -257,10 +264,15 @@ class InMemoryLearningContentRepository:
         self.source_id, self.attempt_id, self.status = source_id, attempt_id, status
         self.concepts = set(concepts)
         self.failure: tuple[str, str] | None = None
-        # Spring이 결과를 반영했으면 True (applied_at)
-        self.applied = False
+        # 재시도가 시작되기 전에 실패로 끝난 옛 시도 번호. 늦게 끝난 작업이 이 번호로 저장하러 온다.
+        self.failed_attempts: set[int] = set()
         # { subtopic_id: 저장된 콘텐츠 }. 아직 준비되지 않은 소주제는 None.
         self.contents: dict[int, SubtopicContent | None] = dict.fromkeys(subtopics)
+
+    def start_retry(self, attempt_id: int) -> None:
+        """실패한 현재 시도를 옛 시도로 남기고 새 시도를 시작한다. 실제로는 Spring이 하는 일이다."""
+        self.failed_attempts.add(self.attempt_id)
+        self.attempt_id, self.status = attempt_id, PROCESSING
 
     async def find_source_id(self, subtopic_id: int, source_attempt_id: int, concept_refs: Sequence[str]) -> int | None:
         found = (
@@ -273,12 +285,15 @@ class InMemoryLearningContentRepository:
         return self.contents.get(subtopic_id) is not None
 
     async def save_content(self, subtopic_id: int, source_attempt_id: int, content: SubtopicContent | None) -> bool:
-        if (source_attempt_id != self.attempt_id or self.status not in (PROCESSING, FAILED)
-                or self.applied or subtopic_id not in self.contents):
+        # 실패로 끝난 옛 시도도 저장은 할 수 있다. 완료된 시도와 모르는 시도는 막는다.
+        late = source_attempt_id in self.failed_attempts
+        current = source_attempt_id == self.attempt_id and self.status in (PROCESSING, FAILED)
+        if not (late or current) or subtopic_id not in self.contents:
             raise AttemptMismatchError("콘텐츠를 저장할 수 있는 시도를 찾을 수 없습니다.")
         if self.contents[subtopic_id] is None:
             self.contents[subtopic_id] = content
-        if self.status != PROCESSING or None in self.contents.values():
+        # 옛 시도는 콘텐츠만 남긴다. 완료는 진행 중인 시도만 기록한다.
+        if late or self.status != PROCESSING or None in self.contents.values():
             return False
         self.status = COMPLETED
         return True
