@@ -405,6 +405,47 @@ def test_response_keeps_original_heading_in_location():
     assert response.note_chapter.blocks[0].sources[0].locator == heading
 
 
+def test_generation_and_regeneration_prompts_limit_scope_to_subtopic_concepts():
+    # 근거 원문에는 같은 쪽의 다른 소주제 설명도 들어온다. 처음 만들 때와 다시 만들 때 모두 범위를 알려야 한다.
+    # 첫 응답의 O/X는 근거가 없어 버려지므로, 서비스가 재생성 프롬프트까지 실제로 만든다.
+    llm = FakeLlm(content([ox("근거 없는 문장", locator_ids=())]), regen(ox("광합성은 엽록체에서 일어난다.")))
+    run(make(llm, repo()))
+    assert len(llm.prompts) == 2
+    # 처음에는 노트와 문항을 함께 만들고, 다시 만들 때는 문항만 만든다. 규칙의 대상도 그에 맞아야 한다.
+    for prompt, target in zip(llm.prompts, ["노트 칸과 문항", "문항"], strict=True):
+        # 자료를 읽기 전에 범위 규칙이 먼저 나와야 한다.
+        rules = prompt.split("<자료>\n")[0]
+        assert f"[다룰 범위]\n- {target}은 [개념 정보] 각 항목의 name에 적힌 개념을" in rules
+        assert "name에 없는 개념을 따로 정의하거나 정답으로 묻지 않는다." in rules
+        # 헷갈리는 개념(confused_with)은 출제 대상이 아니지만, 비교 문제와 함정 문장에는 계속 쓸 수 있어야 한다.
+        assert "confused_with에만 있는 개념처럼 name에 없는 개념은 비교 대상이나 오답 보기, 함정 문장에만 쓴다." in rules
+
+
+def test_choice_rule_allows_confusing_concepts_as_wrong_options():
+    # 범위 규칙은 다른 개념을 오답 보기에 쓰게 하므로, 4지선다 규칙도 같은 소주제 안으로만 막으면 안 된다.
+    chunks = [EvidenceChunk("50", "loc-1", "p.3", "본문")]
+    prompt = build_generation_prompt([], ["concept-1"], chunks, 10)
+    assert "오답 보기는 [개념 정보]의 개념이나 그와 헷갈리기 쉬운 다른 개념으로" in prompt
+    assert "같은 소주제 안의" not in prompt
+
+
+@pytest.mark.parametrize(("max_per_kind", "target"), [(10, 5), (3, 3)])
+def test_generation_prompt_asks_enough_choices_within_limit(max_per_kind, target):
+    # 4지선다 3칸(9문항)을 채우려면 심화 문제를 더해도 기본 5문항이 필요하다. 최대 개수보다 많이 요구하지는 않는다.
+    chunks = [EvidenceChunk("50", "loc-1", "p.3", "본문")]
+    prompt = build_generation_prompt([], ["concept-1"], chunks, max_per_kind)
+    assert f"4지선다는 {target}개 이상을 목표로 한다." in prompt
+    assert f"최대 {max_per_kind}개까지 만든다." in prompt
+
+
+def test_regeneration_prompt_does_not_ask_choice_target():
+    # 재생성은 버려진 수만큼만 만든다. 목표 수가 함께 들어가면 요청한 개수와 서로 어긋난다.
+    chunks = [EvidenceChunk("50", "loc-1", "p.3", "본문")]
+    prompt = build_regeneration_prompt(QuestionKind.MULTIPLE_CHOICE, 1, ["근거 누락"], [], [], [], ["concept-1"], chunks)
+    assert "같은 유형으로 1개를 새로 만든다." in prompt
+    assert "개 이상을 목표로" not in prompt
+
+
 def test_uncertain_ox_is_dropped_after_regeneration_limit():
     unsure = ox("UNCERTAIN 원문으로 알 수 없는 문장", True)
     llm = FakeLlm(content([ox("정상 문항"), unsure]), regen(unsure), regen(unsure), regen(unsure))
