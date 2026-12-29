@@ -411,13 +411,22 @@ def test_generation_and_regeneration_prompts_limit_scope_to_subtopic_concepts():
     llm = FakeLlm(content([ox("근거 없는 문장", locator_ids=())]), regen(ox("광합성은 엽록체에서 일어난다.")))
     run(make(llm, repo()))
     assert len(llm.prompts) == 2
-    for prompt in llm.prompts:
+    # 처음에는 노트와 문항을 함께 만들고, 다시 만들 때는 문항만 만든다. 규칙의 대상도 그에 맞아야 한다.
+    for prompt, target in zip(llm.prompts, ["노트 칸과 문항", "문항"], strict=True):
         # 자료를 읽기 전에 범위 규칙이 먼저 나와야 한다.
         rules = prompt.split("<자료>\n")[0]
-        assert "[다룰 범위]" in rules
-        assert "[개념 정보]에 없는 개념을 따로 정의하거나 정답으로 묻지 않는다." in rules
-        # 비교 문제와 함정 문장은 계속 만들 수 있어야 한다.
-        assert "비교하거나 오답·함정 문장을 만들 때만 쓴다." in rules
+        assert f"[다룰 범위]\n- {target}은 [개념 정보] 각 항목의 name에 적힌 개념을" in rules
+        assert "name에 없는 개념을 따로 정의하거나 정답으로 묻지 않는다." in rules
+        # 헷갈리는 개념(confused_with)은 출제 대상이 아니지만, 비교 문제와 함정 문장에는 계속 쓸 수 있어야 한다.
+        assert "confused_with에만 있는 개념처럼 name에 없는 개념은 비교 대상이나 오답 보기, 함정 문장에만 쓴다." in rules
+
+
+def test_choice_rule_allows_confusing_concepts_as_wrong_options():
+    # 범위 규칙은 다른 개념을 오답 보기에 쓰게 하므로, 4지선다 규칙도 같은 소주제 안으로만 막으면 안 된다.
+    chunks = [EvidenceChunk("50", "loc-1", "p.3", "본문")]
+    prompt = build_generation_prompt([], ["concept-1"], chunks, 10)
+    assert "오답 보기는 [개념 정보]의 개념이나 그와 헷갈리기 쉬운 다른 개념으로" in prompt
+    assert "같은 소주제 안의" not in prompt
 
 
 @pytest.mark.parametrize(("max_per_kind", "target"), [(10, 5), (3, 3)])
