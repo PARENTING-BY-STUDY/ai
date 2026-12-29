@@ -191,6 +191,9 @@ def test_learning_database_path(api, monkeypatch, scenario, failure):
     conn = pool.connection.return_value.__aenter__.return_value
     monkeypatch.setattr(app.state, "neo4j", driver)
     monkeypatch.setattr(app.state, "postgres", pool)
+    # 실제 전송기를 두면 localhost로 알림을 보내고 재전송까지 기다리므로 가짜로 바꾼다. (AI-API-006)
+    spring = AsyncMock()
+    monkeypatch.setattr(app.state, "spring_client", spring)
     row = {
         "document": "50", "key": "concept-1", "chunks": ["8", "8"], "name": "광합성",
         "definition": "", "confusions": ["핵"], "conditions": [], "exceptions": [],
@@ -232,6 +235,10 @@ def test_learning_database_path(api, monkeypatch, scenario, failure):
     response = api.post(URL, headers=HEADERS, json=BODY)
     assert response.status_code == 202
     assert (results.failure and results.failure[0]) == failure
+    # 서버가 만들어 둔 전송기로 결과를 한 번 알린다. 실패했을 때만 실패 코드를 함께 보낸다.
+    spring.send_result.assert_awaited_once_with(
+        "CONTENT_GENERATION", "50", "101", FAILED if failure else COMPLETED, failure
+    )
     assert session.run.await_count == (2 if scenario in ("ok", "blank_heading") else 1)
     assert all(call.kwargs == {"documents": ["50"], "refs": ["concept-1"]} for call in session.run.await_args_list)
     if scenario in ("outside", "empty"):

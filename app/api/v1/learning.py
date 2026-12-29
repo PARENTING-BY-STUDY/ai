@@ -85,7 +85,9 @@ def get_learning_worker(request: Request) -> LearningContentWorker:
     postgres = partial(asynccontextmanager(get_postgres), request)
     contexts = DbLearningContextRepository(postgres, partial(asynccontextmanager(get_neo4j), request))
     results = DbLearningContentRepository(postgres)
-    return LearningContentWorker(LearningContentService(state.llm_client, contexts, results), results)
+    service = LearningContentService(state.llm_client, contexts, results)
+    # 생성이 끝나면 Spring에 바로 알리도록 콜백 전송기를 함께 넘긴다. 서비스 토큰이 없으면 None이다. (AI-API-006)
+    return LearningContentWorker(service, results, state.spring_client)
 
 
 _ERROR_DOCS = {
