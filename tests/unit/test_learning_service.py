@@ -405,6 +405,38 @@ def test_response_keeps_original_heading_in_location():
     assert response.note_chapter.blocks[0].sources[0].locator == heading
 
 
+def test_generation_and_regeneration_prompts_limit_scope_to_subtopic_concepts():
+    # 근거 원문에는 같은 쪽의 다른 소주제 설명도 들어온다. 처음 만들 때와 다시 만들 때 모두 범위를 알려야 한다.
+    # 첫 응답의 O/X는 근거가 없어 버려지므로, 서비스가 재생성 프롬프트까지 실제로 만든다.
+    llm = FakeLlm(content([ox("근거 없는 문장", locator_ids=())]), regen(ox("광합성은 엽록체에서 일어난다.")))
+    run(make(llm, repo()))
+    assert len(llm.prompts) == 2
+    for prompt in llm.prompts:
+        # 자료를 읽기 전에 범위 규칙이 먼저 나와야 한다.
+        rules = prompt.split("<자료>\n")[0]
+        assert "[다룰 범위]" in rules
+        assert "[개념 정보]에 없는 개념을 따로 정의하거나 정답으로 묻지 않는다." in rules
+        # 비교 문제와 함정 문장은 계속 만들 수 있어야 한다.
+        assert "비교하거나 오답·함정 문장을 만들 때만 쓴다." in rules
+
+
+@pytest.mark.parametrize(("max_per_kind", "target"), [(10, 5), (3, 3)])
+def test_generation_prompt_asks_enough_choices_within_limit(max_per_kind, target):
+    # 4지선다 3칸(9문항)을 채우려면 심화 문제를 더해도 기본 5문항이 필요하다. 최대 개수보다 많이 요구하지는 않는다.
+    chunks = [EvidenceChunk("50", "loc-1", "p.3", "본문")]
+    prompt = build_generation_prompt([], ["concept-1"], chunks, max_per_kind)
+    assert f"4지선다는 {target}개 이상을 목표로 한다." in prompt
+    assert f"최대 {max_per_kind}개까지 만든다." in prompt
+
+
+def test_regeneration_prompt_does_not_ask_choice_target():
+    # 재생성은 버려진 수만큼만 만든다. 목표 수가 함께 들어가면 요청한 개수와 서로 어긋난다.
+    chunks = [EvidenceChunk("50", "loc-1", "p.3", "본문")]
+    prompt = build_regeneration_prompt(QuestionKind.MULTIPLE_CHOICE, 1, ["근거 누락"], [], [], [], ["concept-1"], chunks)
+    assert "같은 유형으로 1개를 새로 만든다." in prompt
+    assert "개 이상을 목표로" not in prompt
+
+
 def test_uncertain_ox_is_dropped_after_regeneration_limit():
     unsure = ox("UNCERTAIN 원문으로 알 수 없는 문장", True)
     llm = FakeLlm(content([ox("정상 문항"), unsure]), regen(unsure), regen(unsure), regen(unsure))
