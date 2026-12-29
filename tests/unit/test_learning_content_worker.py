@@ -202,12 +202,16 @@ def test_success_after_other_failure_is_not_sent():
     assert callback.sent == []
 
 
-def test_late_result_of_applied_attempt_is_not_sent():
-    # Spring이 이미 반영한 시도의 뒤늦은 결과는 버리고 알리지도 않는다.
+def test_late_result_is_saved_but_not_sent():
+    # 실패한 시도 101 뒤에 재시도 102가 시작됐고, 101의 작업이 뒤늦게 끝난 상황이다.
     results = InMemoryLearningContentRepository(status=FAILED)
-    results.applied = True
+    results.start_retry(102)
     callback = FakeCallback()
     run_with_callback(results, callback, GOOD)
+    # 결과는 저장해 재시도에서 다시 만들지 않게 한다.
+    assert results.contents[1] is not None
+    # 모든 소주제가 준비됐어도 옛 시도는 완료를 기록하거나 알리지 않는다. 완료는 재시도 102가 알린다.
+    assert (results.attempt_id, results.status) == (102, PROCESSING)
     assert callback.sent == []
 
 
