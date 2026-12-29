@@ -101,11 +101,14 @@ def test_reject_pdf_when_parser_fails(monkeypatch, error):
     ("raw", "expected"),
     [
         ("세종\x00대왕", "세종대왕"),                    # 널 문자 제거
-        ("세종\ud835대왕", "세종대왕"),                  # 저장할 수 없는 깨진 글자 제거
+        ("훈민정음은 세종이 만든 글자\ud835", "훈민정음은 세종이 만든 글자"),    # 저장할 수 없는 글자 제거
+        ("훈민정음은 세종이 만든 글자\ufffd", "훈민정음은 세종이 만든 글자"),    # 알 수 없는 글자(U+FFFD) 제거
+        ("가" * 9 + "\ufffd", "가" * 9),               # 깨진 글자 10%까지는 유지
+        ("가" * 8 + "\ufffd", ""),                    # 10%를 넘으면 쪽 전체 제외
         ("\u110c\u1169\u1109\u1165\u11ab", "조선"),     # 자음·모음 합치기 (NFC)
         ("  훈민정음 창제\n", "훈민정음 창제"),          # 앞뒤 공백만 제거
     ],
-    ids=["null_char", "surrogate", "nfc", "strip"],
+    ids=["null_char", "surrogate", "replacement_char", "broken_10_percent", "broken_over_10_percent", "nfc", "strip"],
 )
 def test_clean_text(raw, expected):
     # 한글은 PDF로 만들 수 없어 문자열을 직접 넣어 확인한다.

@@ -15,6 +15,8 @@ from app.loaders.source_text import (
     UnreadableSourceError,
 )
 
+# 쪽별 깨진 글자 허용 비율 (10%)
+MAX_BROKEN_RATIO = 0.1
 
 def load_pdf(data: bytes) -> list[SourceText]:
     """PDF에서 텍스트가 있는 쪽만 원문 순서대로 반환한다.
@@ -48,8 +50,11 @@ def _clean_text(text: str) -> str:
     """원문 모양은 유지하고, 저장과 검색을 방해하는 것만 정리한다."""
     # DB는 널 문자(\x00)를 저장할 수 없다.
     text = text.replace("\x00", "")
-    # 깨진 글자는 UTF-8로 저장할 수 없어 제외한다.
-    text = text.encode("utf-8", "ignore").decode("utf-8")
-    # 자음·모음으로 나뉜 한글을 합쳐 검색되게 한다.
-    text = unicodedata.normalize("NFC", text)
+    # 깨진 글자 제거
+    cleaned = text.encode("utf-8", "ignore").decode("utf-8").replace("\ufffd", "")
+    # 허용 비율 초과 시 쪽 전체 제외
+    if len(text) - len(cleaned) > len(text) * MAX_BROKEN_RATIO:
+        return ""
+    # 나뉜 한글 자음·모음 합치기(검색용)
+    text = unicodedata.normalize("NFC", cleaned)
     return text.strip()
