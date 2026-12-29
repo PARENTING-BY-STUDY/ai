@@ -24,6 +24,7 @@ from enum import StrEnum
 from pydantic import BaseModel, ValidationError
 
 from app.repositories.learning_context_repository import EvidenceChunk
+from app.repositories.subjective_question_repository import StoredQuestion
 from app.schemas.learning import (
     ChoiceOption,
     GradingData,
@@ -283,11 +284,14 @@ def validate_questions(
     kind: QuestionKind,
     items: Sequence[LlmQuestion],
     context: ValidationContext,
-    existing: Sequence[BaseModel] = (),
+    existing: Sequence[BaseModel | StoredQuestion] = (),
 ) -> QuestionCheck:
     """한 유형의 문항을 검사한다.
 
-    existing: 이미 통과한 같은 유형 문항. 재생성 결과가 기존 문항과 겹치는지 확인할 때 넘긴다.
+    existing: 이미 있는 같은 유형 문항. 새 문항이 기존 문항과 겹치는지 확인할 때 넘긴다.
+    - AI-API-003은 방금 만들어 통과한 문항(pydantic 모델)을 넘긴다.
+    - AI-API-008은 DB에서 읽은 문항(StoredQuestion)을 넘긴다. 둘은 서로 다른 클래스라 타입에 모두 적는다.
+    비교에는 두 클래스에 모두 있는 질문 문장(prompt)만 쓴다.
     """
     check = QuestionCheck()
     seen = {_normalize(question.prompt) for question in existing}
