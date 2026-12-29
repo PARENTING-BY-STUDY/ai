@@ -44,6 +44,13 @@ INSERT INTO tbl_question (question_id, subtopic_id, concept_keys, question_kind,
     (5, 2, '{c1}', 'WRITTEN_ANSWER', 'DEFINITION', '다른 소주제'), (6, 1, '{c1}', 'TIMED_OX', NULL, '주관식이 아닌 문항');
 """
 
+# 100개 한도 확인용. 소주제 3에 문항 101개를 번호 순서대로 넣는다. 번호가 클수록 최근 문항이다.
+# 위의 다른 확인에 영향을 주지 않도록 문항이 없던 소주제 3과 개념 c3을 쓴다.
+SEED_101_QUESTIONS = """
+INSERT INTO tbl_question (question_id, subtopic_id, concept_keys, question_kind, subjective_kind, prompt)
+SELECT 1000 + n, 3, '{c3}', 'WRITTEN_ANSWER', 'DEFINITION', '문항 ' || n FROM generate_series(1, 101) AS n;
+"""
+
 
 class ForbiddenLlm:
     """부르면 바로 실패하는 LLM. 자료가 부족할 때 호출하지 않는지 확인한다."""
@@ -73,6 +80,10 @@ async def verify(connection):
         StoredQuestion("나중에 만든 정의형"), StoredQuestion("먼저 만든 정의형"),
     ]
     assert await repo.find_existing_questions("1", "c1", SubjectiveType.COMPARISON) == []
+
+    # 문항이 101개면 최근 100개(101번부터 2번까지)만 나오고, 가장 오래된 1번 하나만 빠진다.
+    limited = await repo.find_existing_questions("3", "c3", SubjectiveType.DEFINITION)
+    assert [question.prompt for question in limited] == [f"문항 {n}" for n in range(101, 1, -1)]
 
     # 쓸 수 있는 근거 문장이 하나도 없는 소주제(4)는 근거 원문이 있어도 422로 끝나고, 유료 LLM을 부르지 않는다.
     contexts = InMemoryLearningContextRepository([EvidenceChunk("50", "42", "p.3", "원문")], [])
@@ -105,7 +116,7 @@ def test_find_note_blocks():
                     raise
                 await asyncio.sleep(1)
         async with connection() as conn:
-            await conn.execute(SCHEMA + SEED)
+            await conn.execute(SCHEMA + SEED + SEED_101_QUESTIONS)
         await verify(connection)
 
     with _database("pgvector/pgvector:pg17", 5432, "POSTGRES_PASSWORD", password) as port:
