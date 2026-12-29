@@ -66,12 +66,30 @@ def test_result_is_kept_when_another_subtopic_failed_first():
     assert results.status == FAILED
 
 
-def test_late_result_of_applied_attempt_is_dropped():
-    # Spring이 실패를 반영한 뒤 끝난 작업은 저장하지 않는다.
-    results = InMemoryLearningContentRepository(subtopics=(1, 2), status=FAILED)
-    results.applied = True
-    run(results, GOOD)
-    assert results.contents[1] is None
+def test_late_result_is_kept_after_retry_started():
+    # 소주제 1을 만드는 동안 소주제 2가 먼저 실패했고, Spring이 실패를 반영해 재시도 102까지 시작한 상황이다.
+    # 뒤늦게 끝난 소주제 1의 결과를 버리면 재시도에서 같은 내용을 또 만들어야 하므로 저장한다. (DOC-API-004)
+    results = InMemoryLearningContentRepository(subtopics=(1, 2))
+
+    class SlowLlm(FakeLlm):
+        async def generate(self, prompt):
+            # AI 응답을 기다리는 사이에 시도 101은 실패로 끝나고 재시도 102가 시작된다.
+            if results.attempt_id == 101:
+                await results.mark_failed(101, "AI_SERVICE_UNAVAILABLE", "사유")
+                results.start_retry(102)
+            return await super().generate(prompt)
+
+    run(results, llm=SlowLlm(GOOD))
+    kept = results.contents[1]
+    assert kept is not None
+    # 옛 시도의 저장은 진행 중인 재시도의 상태를 바꾸지 않는다.
+    assert (results.attempt_id, results.status) == (102, PROCESSING)
+
+    # 재시도는 소주제 1을 다시 만들지 않는다. (LLM 호출 0회)
+    llm = FakeLlm()
+    asyncio.run(LearningContentWorker(make(llm, repo(), results=results), results).run(REQUEST, "102"))
+    assert llm.prompts == []
+    assert results.contents[1] is kept
 
 
 def test_retry_generates_only_failed_subtopic():
@@ -205,12 +223,16 @@ def test_success_after_other_failure_is_not_sent():
     assert callback.sent == []
 
 
-def test_late_result_of_applied_attempt_is_not_sent():
-    # Spring이 이미 반영한 시도의 뒤늦은 결과는 버리고 알리지도 않는다.
+def test_late_result_is_saved_but_not_sent():
+    # 실패한 시도 101 뒤에 재시도 102가 시작됐고, 101의 작업이 뒤늦게 끝난 상황이다.
     results = InMemoryLearningContentRepository(status=FAILED)
-    results.applied = True
+    results.start_retry(102)
     callback = FakeCallback()
     run_with_callback(results, callback, GOOD)
+    # 결과는 저장해 재시도에서 다시 만들지 않게 한다.
+    assert results.contents[1] is not None
+    # 모든 소주제가 준비됐어도 옛 시도는 완료를 기록하거나 알리지 않는다. 완료는 재시도 102가 알린다.
+    assert (results.attempt_id, results.status) == (102, PROCESSING)
     assert callback.sent == []
 
 

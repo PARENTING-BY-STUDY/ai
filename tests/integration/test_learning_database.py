@@ -139,20 +139,94 @@ async def verify(connection):
     async with connection() as conn:
         await conn.execute(
             "UPDATE tbl_source_processing_attempt SET applied_at = now() WHERE source_attempt_id = 101")
-    # Spring이 이미 반영한 시도의 뒤늦은 저장은 막는다.
-    with pytest.raises(AttemptMismatchError):
-        await repo.save_content(2, 101, make_content())
-    assert not await repo.is_prepared(2)
-    async with connection() as conn:
-        await conn.execute(
-            "UPDATE tbl_source_processing_attempt SET applied_at = NULL WHERE source_attempt_id = 101")
+    # Spring이 실패를 이미 반영했어도(applied_at) 뒤늦게 끝난 소주제 2의 결과는 저장한다.
+    # 끝난 시도이므로 완료로 바꾸지 않고 False만 돌려준다.
     assert await repo.save_content(2, 101, make_content()) is False
+    assert await repo.is_prepared(2)
     assert await status(101) == ("FAILED", True)
     async with connection() as conn:
         await conn.execute(
             "UPDATE tbl_source_processing_attempt SET status_code = 'PROCESSING' WHERE source_attempt_id = 102")
     assert await repo.save_content(2, 102, None) is True
     assert await status(102) == ("COMPLETED", True)
+
+
+# 뒤늦은 저장만 따로 확인하는 자료. 앞 검증의 자료 50과 섞이지 않게 번호를 나눈다.
+# 자료 60: 소주제 3개. 시도 201은 실패가 이미 반영됐고(applied_at), 재시도 202가 진행 중이다.
+# 자료 70: 소주제 1개. 다른 자료의 내용이 바뀌지 않는지 확인할 때 쓴다.
+LATE_SEED = """
+INSERT INTO tbl_source VALUES (60), (70);
+INSERT INTO tbl_subtopic (subtopic_id, source_id, subtopic_title, sort_no) VALUES
+    (61, 60, '가', 1), (62, 60, '나', 2), (63, 60, '다', 3), (71, 70, '라', 1);
+INSERT INTO tbl_source_processing_attempt
+    (source_attempt_id, source_id, stage_code, attempt_no, status_code, failure_code, finished_at, applied_at) VALUES
+    (201, 60, 'CONTENT_GENERATION', 1, 'FAILED', 'AI_SERVICE_UNAVAILABLE', now(), now()),
+    (202, 60, 'CONTENT_GENERATION', 2, 'PROCESSING', NULL, NULL, NULL);
+"""
+
+
+async def verify_late_save(connection):
+    """실패가 반영된 뒤 늦게 끝난 소주제의 저장을 확인한다. (DOC-API-004, AI-API-003)"""
+    async def rows(sql):
+        async with connection() as conn:
+            return await (await conn.execute(sql)).fetchall()
+
+    async def attempt(attempt_id):
+        # 상태뿐 아니라 실패 코드와 시각까지 함께 읽어, 끝난 시도가 조금도 바뀌지 않는지 비교한다.
+        return (await rows("SELECT status_code, failure_code, finished_at, applied_at "
+                           f"FROM tbl_source_processing_attempt WHERE source_attempt_id = {attempt_id}"))[0]
+
+    async def saved():
+        # 소주제별 { 번호: (노트 칸 수, 문항 원문 목록) }. 중복 저장이나 덮어쓰기가 있으면 값이 달라진다.
+        return {row[0]: row[1:] for row in await rows(
+            "SELECT s.subtopic_id, (SELECT count(*) FROM tbl_note_block b WHERE b.subtopic_id = s.subtopic_id), "
+            "(SELECT array_agg(q.prompt ORDER BY q.question_id) FROM tbl_question q "
+            " WHERE q.subtopic_id = s.subtopic_id) FROM tbl_subtopic s WHERE s.source_id IN (60, 70)")}
+
+    async with connection() as conn:
+        await conn.execute(LATE_SEED)
+    repo = DbLearningContentRepository(connection)
+    failed_attempt = await attempt(201)
+
+    # 1) 재시도 202가 진행 중일 때 옛 시도 201의 결과가 먼저 저장된다. 자료는 아직 완료가 아니다.
+    assert await repo.save_content(61, 201, make_content("옛 시도")) is False
+    assert (await attempt(202))[0] == "PROCESSING"
+
+    # 2) 재시도도 같은 소주제를 만들고 있었다면 먼저 저장한 결과를 남기고 나중 것은 버린다.
+    assert await repo.save_content(61, 202, make_content("재시도")) is False
+    first = await saved()
+    # 기본 문항 3개와 심화 문제 2개가 한 번씩만 저장된다.
+    assert first[61] == (1, ["옛 시도", "심화", "옛 시도", "심화", "옛 시도"])
+
+    # 3) 옛 시도와 재시도가 같은 소주제를 동시에 저장해도 서로 기다리다 멈추지 않고 한 번만 저장된다.
+    results = await asyncio.wait_for(asyncio.gather(*(
+        repo.save_content(62, attempt_id, make_content()) for attempt_id in (201, 202) * 3
+    )), timeout=30)
+    assert results == [False] * 6
+    second = await saved()
+    assert (second[62][0], len(second[62][1])) == (1, 5)
+
+    # 4) 옛 시도가 마지막 소주제를 저장해도 완료는 기록하지 않는다. 완료는 진행 중인 시도만 기록한다.
+    assert await repo.save_content(63, 201, make_content()) is False
+    assert (await attempt(202))[0] == "PROCESSING"
+    # 끝난 시도 201은 실패 코드와 시각까지 처음 그대로다.
+    assert await attempt(201) == failed_attempt
+
+    # 5) 재시도가 "이미 준비됨"을 확인하면(content=None) 새로 만들지 않고 자료를 완료로 끝낸다.
+    assert await repo.save_content(63, 202, None) is True
+    assert (await attempt(202))[0] == "COMPLETED"
+
+    # 6) 완료된 자료에 옛 결과가 또 도착해도 저장된 내용은 바뀌지 않는다.
+    ready = await saved()
+    assert await repo.save_content(61, 201, make_content("더 늦은 결과")) is False
+    # 완료된 시도의 이름으로는 저장할 수 없다.
+    with pytest.raises(AttemptMismatchError):
+        await repo.save_content(61, 202, make_content("완료 뒤 결과"))
+    # 옛 시도로 다른 자료(70)의 소주제에 저장할 수 없다.
+    with pytest.raises(AttemptMismatchError):
+        await repo.save_content(71, 201, make_content("다른 자료"))
+    assert await saved() == ready
+    assert ready[71] == (0, None)
 
 
 @pytest.mark.skipif(os.getenv("RUN_CONCEPT_DB_TESTS") != "1", reason="일회용 Docker DB 선택 실행")
@@ -178,6 +252,7 @@ def test_save_content_in_one_transaction():
         async with connection() as conn:
             await conn.execute(SCHEMA + "INSERT INTO tbl_source VALUES (50);" + SEED)
         await verify(connection)
+        await verify_late_save(connection)
 
     with _database("pgvector/pgvector:pg17", 5432, "POSTGRES_PASSWORD", password) as port:
         # Windows 기본 Proactor 루프는 Psycopg 비동기 연결을 지원하지 않는다.
