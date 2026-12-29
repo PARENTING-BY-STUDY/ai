@@ -25,6 +25,7 @@
 | 첫 O/X 정답 검증 LLM 호출 실패    | 재시도하지 않음                      | 503 (검증 안 된 O/X는 내보내지 않음)    |
 | 재생성·재검증 중 LLM 호출 실패    | 재생성을 멈추고 통과한 문항만 사용   | 저장 (문항이 0개면 422)                 |
 | 심화 문제 생성·검증 실패          | 통과한 심화 문제만 사용              | 저장 (기본 문제는 모두 유지)            |
+| 원문 근거 0건                     | LLM을 부르지 않음                    | 422, Spring도 재시도하지 않음           |
 | 노트 칸 0개 또는 문항 0개         | -                                    | 422 AI_INPUT_UNPROCESSABLE(근거 부족)   |
 | DB 연결 끊김·시간 초과            | 재시도하지 않음                      | 503                                     |
 | DB 제약 위반·데이터 형식 오류     | 재시도하지 않음                      | 500 INTERNAL_SERVER_ERROR               |
@@ -94,6 +95,11 @@ MIN_SUBJECTIVE = 1
 
 STORAGE_FAILED_REASON = "학습 콘텐츠 저장소 처리에 실패했습니다."
 STORAGE_REJECTED_REASON = "학습 콘텐츠가 저장 규칙에 맞지 않습니다."
+# 문항을 만들 원문이 0건일 때 failure_reason에 남기는 사유.
+# 같은 422라도 "AI 결과가 부족함"은 다시 만들면 성공할 수 있지만, 원문 0건은 다시 해도 결과가 같다.
+# Spring은 이 문구를 보고 자동 재시도를 건너뛴다. (DOC-API-004)
+# 주의: backend DocumentAiFallbackService의 NO_EVIDENCE_REASON과 글자까지 같아야 한다.
+NO_EVIDENCE_REASON = "문항을 만들 원문 근거가 없습니다."
 
 # 다시 시도하면 풀릴 수 있는 저장소 장애. 연결 풀 대기 초과(PoolTimeout)와 교착도 OperationalError에 속한다.
 TRANSIENT_STORAGE_ERRORS = (OperationalError, InterfaceError, OSError)
@@ -126,8 +132,9 @@ class LearningContentError(Exception):
         return cls(400, "INVALID_INPUT", "입력값을 확인해 주세요.")
 
     @classmethod
-    def unprocessable(cls):
-        return cls(422, "AI_INPUT_UNPROCESSABLE", "AI가 처리할 수 없는 입력입니다.")
+    def unprocessable(cls, reason: str | None = None):
+        # reason은 DB의 실패 사유로만 쓴다. 응답 코드와 메시지는 명세 그대로다.
+        return cls(422, "AI_INPUT_UNPROCESSABLE", "AI가 처리할 수 없는 입력입니다.", reason)
 
     @classmethod
     def unavailable(cls, reason: str | None = None):
@@ -250,7 +257,8 @@ class LearningContentService:
         allowed = set(request.document_ids)
         evidence = [c for c in evidence if c.document_id in allowed and c.content.strip()]
         if not evidence:
-            raise LearningContentError.unprocessable()  # 문항을 만들 근거 부족
+            # 원문이 0건이면 LLM을 부르지 않고 끝낸다. 재시도해도 같으므로 전용 사유를 남긴다.
+            raise LearningContentError.unprocessable(NO_EVIDENCE_REASON)
         evidence = limit_evidence(evidence, self.max_evidence_chars)
         context = ValidationContext.build(evidence, request.concept_refs)
 

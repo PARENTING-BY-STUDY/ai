@@ -7,8 +7,14 @@ from psycopg import DataError, IntegrityError, OperationalError
 from psycopg_pool import PoolTimeout
 
 from app.repositories.learning_content_repository import InMemoryLearningContentRepository
+from app.repositories.learning_context_repository import InMemoryLearningContextRepository
 from app.repositories.source_repository import COMPLETED, FAILED, PROCESSING
-from app.services.learning_content_service import STORAGE_FAILED_REASON, STORAGE_REJECTED_REASON
+from app.services.learning_content_service import (
+    NO_EVIDENCE_REASON,
+    STORAGE_FAILED_REASON,
+    STORAGE_REJECTED_REASON,
+    LearningContentService,
+)
 from app.workers.document_indexing_worker import INTERNAL_ERROR_CODE
 from app.workers.learning_content_worker import LearningContentWorker
 from tests.unit.test_learning_service import REQUEST, FakeLlm, content, make, ox, repo, subjective
@@ -97,6 +103,21 @@ def test_content_without_playable_activity_is_not_saved():
     run(results, content([ox("광합성은 엽록체에서 일어난다."), ox("광합성은 핵에서 일어난다.", False)]))
     assert results.contents[1] is None
     assert (results.status, results.failure[0]) == (FAILED, "AI_INPUT_UNPROCESSABLE")
+    # AI 결과가 부족한 422는 다시 만들면 성공할 수 있으므로, 재시도를 막는 "근거 0건" 사유를 쓰지 않는다.
+    assert results.failure[1] != NO_EVIDENCE_REASON
+
+
+def test_no_evidence_records_its_own_reason():
+    # 원문 근거가 0건이면 LLM을 부르지 않고, Spring이 재시도를 건너뛸 수 있게 전용 사유를 남긴다. (DOC-API-004)
+    results = InMemoryLearningContentRepository()
+    llm = FakeLlm()
+    # 원문이 하나도 없는 자료를 흉내 낸다.
+    service = LearningContentService(llm, InMemoryLearningContextRepository([], []), results)
+    asyncio.run(LearningContentWorker(service, results).run(REQUEST, str(results.attempt_id)))
+    assert llm.prompts == []
+    # 상수 대신 문구를 그대로 적는다. backend와 약속한 문구가 실수로 바뀌면 이 테스트가 실패한다.
+    assert results.status == FAILED
+    assert results.failure == ("AI_INPUT_UNPROCESSABLE", "문항을 만들 원문 근거가 없습니다.")
 
 
 @pytest.mark.parametrize(("method", "error", "code", "reason"), [
